@@ -1,0 +1,51 @@
+[
+ {
+  "q": "192.0.2.7",
+  "kind": "ip",
+  "events": 10,
+  "hosts": [
+   "FAKELAB-SRV01ZZ",
+   "FAKELAB-SRV02ZZ",
+   "FKWS03"
+  ],
+  "not_hosts": [
+   "FAKELABWS04"
+  ]
+ },
+ {
+  "q": "zzplantadmin1",
+  "kind": "user",
+  "events": 6,
+  "hosts": [
+   "FAKELAB-SRV01ZZ",
+   "FAKELAB-SRV02ZZ"
+  ],
+  "not_hosts": [
+   "FKWS03",
+   "FAKELABWS04"
+  ]
+ },
+ {
+  "q": "DEADBEEFCAFEF00D0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+  "kind": "hash",
+  "events": 2,
+  "hosts": [
+   "FKWS03"
+  ],
+  "not_hosts": [
+   "FAKELABWS04"
+  ]
+ },
+ {
+  "q": "zzplantxyz.exe",
+  "kind": "file",
+  "events": 6,
+  "hosts": [
+   "FKWS03"
+  ],
+  "not_hosts": [
+   "FAKELABWS04",
+   "FAKELAB-SRV01ZZ"
+  ]
+ }
+]

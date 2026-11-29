@@ -1,0 +1,9 @@
+{
+  "name": "tsale",
+  "description": "Threat-hunting rules (process creation, security)",
+  "source": "https://github.com/tsale/Sigma_rules",
+  "commit": "f5190e6b6c5ba9e6729845f13ac916590e90b0d8",
+  "commit_date": "2025-01-29",
+  "license": "GPL-3.0",
+  "files": 52
+}

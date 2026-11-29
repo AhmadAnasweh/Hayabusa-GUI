@@ -1,0 +1,21 @@
+[hash] Hashed 350/599 files files 0/599 events 0 alerts 0
+[hash] Hashed 575/599 files files 0/599 events 0 alerts 0
+[rules] Phase: rules files 0/599 events 0 alerts 0
+[scan] hayabusa: Total file size: 132.8 MiB files 282/599 events 11327 alerts 0
+[scan] hayabusa: Total file size: 132.8 MiB files 502/599 events 23522 alerts 0
+[scan] hayabusa: Total file size: 132.8 MiB files 596/599 events 36058 alerts 0
+[scan] Writing 11909 entities files 599/599 events 47699 alerts 0
+[scan] hayabusa: Total detection rules: 4,696 files 599/599 events 47699 alerts 0
+[scan] hayabusa: Elapsed time: 00:00:21.058 files 599/599 events 47699 alerts 0
+[alerts] Phase: alerts files 599/599 events 47699 alerts 5000
+[alerts] Phase: alerts files 599/599 events 47699 alerts 10000
+[alerts] Phase: alerts files 599/599 events 47699 alerts 15000
+[alerts] Phase: alerts files 599/599 events 47699 alerts 20000
+[alerts] Phase: alerts files 599/599 events 47699 alerts 25000
+[alerts] Phase: alerts files 599/599 events 47699 alerts 30000
+[alerts] Phase: alerts files 599/599 events 47699 alerts 35000
+[alerts] Phase: alerts files 599/599 events 47699 alerts 40000
+[link] Marking graph edges backed by Hayabusa detections files 599/599 events 47699 alerts 40653
+[link] Indexing fired rules files 599/599 events 47699 alerts 40653
+[link] Finding candidate events for correlation detections files 599/599 events 47699 alerts 40653
+[done] Ingest complete files 599/599 events 47699 alerts 40653

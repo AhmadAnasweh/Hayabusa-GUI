@@ -1,0 +1,5 @@
+[rules] Phase: rules files 0/11 events 0 alerts 0
+[scan] Writing 126 entities files 11/11 events 1054 alerts 0
+[scan] hayabusa: Total detection rules: 4,696 files 11/11 events 1054 alerts 0
+[link] Indexing fired rules files 11/11 events 1054 alerts 1115
+[done] Ingest complete files 11/11 events 1054 alerts 1115

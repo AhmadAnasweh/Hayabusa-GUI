@@ -1,0 +1,25 @@
+# Build output (rebuilt by scripts\build.ps1)
+/target/
+/dist/
+/frontend/node_modules/
+/frontend/dist/
+/frontend/test-results/
+
+# Hayabusa 4.4.0 and the pinned rules: downloaded and hash-checked by scripts\fetch-hayabusa.ps1
+/vendor/
+
+# Local working data: datasets, cases, Hayabusa test runs, screenshots, logs
+/work/
+
+# Evidence and case folders never go into the repository, wherever they are created
+*.evtx
+*.case/
+
+# Editors and OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# Python caches of the test helpers
+__pycache__/

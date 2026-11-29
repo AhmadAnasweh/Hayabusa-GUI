@@ -1,0 +1,188 @@
+<script lang="ts">
+  // Built-in baseline rules: what is unusual for each host compared with its own history.
+  import { call } from '../lib/api';
+  import { app, openDetail, toast, load as loadData, peek } from '../lib/state.svelte';
+  import { SEV, fmtTs, fmtNum, fmtDay, sev } from '../lib/format';
+  import Sev from '../components/Sev.svelte';
+
+  let d: any = $state(null);
+  let ruleF = $state('');
+  let hostF = $state('');
+  let minLevel = $state(0);
+  let metric = $state<'inbound' | 'failed' | 'outbound' | 'processes'>('inbound');
+  let tip: { x: number; y: number; text: string } | null = $state(null);
+  let busy = $state(false);
+
+  async function load() {
+    const hit = peek('anomaly.dashboard');
+    if (hit) { d = hit; return; }
+    try {
+      d = await loadData('anomaly.dashboard');
+    } catch (e) {
+      toast(String(e), 'error');
+    }
+  }
+  $effect(() => { void app.dataVersion; load(); });
+  async function rerun() {
+    busy = true;
+    try {
+      await call('anomaly.rerun');
+      await load();
+      app.dataVersion++;
+      toast('Baseline rules recomputed', 'ok');
+    } catch (e) {
+      toast(String(e), 'error');
+    }
+    busy = false;
+  }
+  const counts = $derived(new Map<string, any>(((d?.by_rule ?? []) as any[]).map((r) => [r.rule_id, r])));
+  const list = $derived(((d?.list ?? []) as any[]).filter((a) => (!ruleF || a.rule_id === ruleF) && (!hostF || a.host === hostF) && a.level_num >= minLevel));
+  const total = $derived(((d?.by_rule ?? []) as any[]).reduce((s, r) => s + r.n, 0));
+  const high = $derived(((d?.by_host ?? []) as any[]).reduce((s, r) => s + (r.high ?? 0), 0));
+  const hostsAff = $derived(((d?.by_host ?? []) as any[]).filter((h) => h.host).length);
+  // flagged days per host for the chart markers
+  const flagged = $derived.by(() => {
+    const m = new Map<string, Set<number>>();
+    for (const a of (d?.list ?? []) as any[]) {
+      if (!['BA-001', 'BA-002', 'BA-003', 'BA-004', 'BA-005', 'BA-011'].includes(a.rule_id) || !a.host) continue;
+      if (!m.has(a.host)) m.set(a.host, new Set());
+      m.get(a.host)!.add(Math.floor(a.ts / 864e8));
+    }
+    return m;
+  });
+  const METRIC_RULE: Record<string, string[]> = { inbound: ['BA-001', 'BA-003'], failed: ['BA-002'], outbound: ['BA-004', 'BA-005'], processes: ['BA-011'] };
+  const series = $derived(((d?.volume ?? []) as any[]).filter((v) => (v[metric] as any[]).some((p) => p[1] > 0)));
+  const W = 420, H = 110;
+  function chart(v: any) {
+    const pts: [number, number][] = v[metric];
+    const vals = pts.map((p) => p[1]);
+    const sorted = [...vals].sort((a, b) => a - b);
+    const med = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
+    const mad = [...vals.map((x) => Math.abs(x - med))].sort((a, b) => a - b)[Math.floor(vals.length / 2)] ?? 0;
+    const sigma = Math.max(1.4826 * mad, Math.sqrt(med), 1);
+    const thr = med + 5 * sigma;
+    const max = Math.max(1, thr * 1.1, ...vals);
+    const lo = pts[0]?.[0] ?? 0, hi = (pts[pts.length - 1]?.[0] ?? 1) + 864e8;
+    const x = (t: number) => ((t - lo) / Math.max(1, hi - lo)) * W;
+    // log scale: brute-force days are 100x the median; on a linear axis every other day is a flat line
+    const y = (n: number) => H - (Math.log1p(Math.max(0, n)) / Math.log1p(max)) * (H - 6);
+    const bw = Math.max(1.5, (W * 864e8) / Math.max(864e8, hi - lo) - 1);
+    return { pts, med, thr, max, x, y, bw, lo, hi };
+  }
+  const RULE_FOR = (id: string) => (d?.rules as any[] | undefined)?.find((r) => r.id === id);
+</script>
+
+<div class="col">
+  <div class="row">
+    <h2 class="grow">Anomaly dashboard</h2>
+    <button class="btn small" disabled={busy} onclick={rerun} title="Recompute every baseline rule on this case">{busy ? 'Recomputing…' : 'Recompute'}</button>
+  </div>
+  <p class="mut small" style="margin:0">Built-in baseline rules compare every host, account and host pair with its own history (median and MAD per day, and a learning window of the first quarter of each host's active days). Findings are statistics computed by Hayabusa GUI, not Hayabusa detections; each one shows the numbers that triggered it.</p>
+
+  {#if !d}<div class="mut small" role="status">Loading baseline findings…</div>{:else}
+  <div class="tiles">
+    <div class="tile"><span class="big">{fmtNum(total)}</span><span class="lbl">findings</span></div>
+    <div class="tile"><span class="big" style="color:{high ? SEV[4].color : 'inherit'}">{fmtNum(high)}</span><span class="lbl">high or critical</span></div>
+    <div class="tile"><span class="big">{hostsAff}</span><span class="lbl">hosts affected</span></div>
+    <div class="tile"><span class="big">{(d?.by_rule ?? []).length}<span class="mut" style="font-size:14px"> / {(d?.rules ?? []).length}</span></span><span class="lbl">rules with findings</span></div>
+  </div>
+  {/if}
+  {#if d?.summary?.hosts_without_baseline?.length}
+    <div class="banner small">Too little history for a baseline (fewer than 6 active days): {d.summary.hosts_without_baseline.join(', ')}. Volume and first-time rules skip these hosts.</div>
+  {/if}
+
+  <div class="rules">
+    {#each d?.rules ?? [] as r}
+      {@const c = counts.get(r.id)}
+      <button class="rule" class:act={ruleF === r.id} class:none={!c} style="--sevc:{c ? sev(c.level).color : 'var(--line2)'}" onclick={() => (ruleF = ruleF === r.id ? '' : r.id)} title={r.description}>
+        <span class="rid mono">{r.id}</span>
+        <span class="rt">{r.title}</span>
+        <span class="rc"><b>{fmtNum(c?.n ?? 0)}</b>{#if c} · {c.hosts} host{c.hosts === 1 ? '' : 's'}{/if}</span>
+        <span class="cat mut">{r.category}</span>
+      </button>
+    {/each}
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <h3 class="grow">Daily volume per host against its own baseline</h3>
+      <div class="seg" role="group" aria-label="Metric">
+        {#each [['inbound', 'Inbound connections'], ['failed', 'Failed logons'], ['outbound', 'Outbound'], ['processes', 'Process starts']] as [k, l]}
+          <button class:on={metric === k} onclick={() => (metric = k as any)}>{l}</button>
+        {/each}
+      </div>
+    </div>
+    <div class="mut small">Bars: count per active day (log scale; orange = above the threshold). Solid line: the host's median day. Dashed line: the spike threshold (median + 5 robust σ). ▲ marks days a baseline rule flagged. Shaded: learning window.</div>
+    <div class="multiples">
+      {#each series as v (v.host)}
+        {@const c = chart(v)}
+        {@const fl = flagged.get(v.host)}
+        <div class="mult">
+          <div class="row small"><b class="mono grow">{v.host}</b><span class="mut">median {fmtNum(Math.round(c.med))}/day</span></div>
+          <svg width="100%" viewBox="0 0 {W} {H + 16}" role="img" aria-label="{metric} per day for {v.host}" onmouseleave={() => (tip = null)}>
+            {#each c.pts as p}
+              {@const over = p[1] > c.thr && p[1] >= 2 * Math.max(1, c.med)}
+              <rect x={c.x(p[0])} y={c.y(p[1])} width={c.bw} height={Math.max(0.5, H - c.y(p[1]))} rx="1" fill={over ? SEV[4].color : 'var(--accent)'} opacity={over ? 1 : 0.75} />
+              <rect x={c.x(p[0]) - 1} y="0" width={c.bw + 2} height={H} fill="transparent" role="presentation" onmousemove={(e) => (tip = { x: e.clientX + 12, y: e.clientY + 10, text: `${v.host} ${fmtDay(p[0], app.tz)}: ${fmtNum(p[1])} (${c.med ? (p[1] / c.med).toFixed(1) + '× median' : 'median 0'})` })} />
+              {#if fl?.has(Math.floor(p[0] / 864e8)) && METRIC_RULE[metric]}<text x={c.x(p[0]) + c.bw / 2} y={Math.max(9, c.y(p[1]) - 2)} font-size="9" text-anchor="middle" fill={SEV[4].color}>▲</text>{/if}
+            {/each}
+            <line x1="0" x2={W} y1={c.y(c.med)} y2={c.y(c.med)} stroke="var(--fg2)" stroke-width="1.5" />
+            <line x1="0" x2={W} y1={c.y(c.thr)} y2={c.y(c.thr)} stroke="var(--fg2)" stroke-width="1" stroke-dasharray="4 3" />
+            {#if v.learning_until}<rect x="0" y="0" width={Math.max(0, c.x(v.learning_until + 864e8))} height={H} fill="var(--fg)" opacity="0.05" /><text x="3" y="10" font-size="9" fill="var(--mut)">learning</text>{/if}
+            <line x1="0" x2={W} y1={H + 0.5} y2={H + 0.5} stroke="var(--line2)" />
+            <text x="0" y={H + 13} font-size="9" fill="var(--mut)">{fmtDay(c.lo, app.tz)}</text>
+            <text x={W} y={H + 13} font-size="9" fill="var(--mut)" text-anchor="end">{fmtDay(c.hi - 864e8, app.tz)}</text>
+          </svg>
+        </div>
+      {:else}
+        <div class="mut small">No data for this metric.</div>
+      {/each}
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <h3 class="grow">Findings {ruleF ? `· ${ruleF} ${RULE_FOR(ruleF)?.title ?? ''}` : ''}</h3>
+      <label class="inline small">Host <select bind:value={hostF}><option value="">all</option>{#each (d?.by_host ?? []).filter((h: any) => h.host) as h}<option value={h.host}>{h.host} ({h.n})</option>{/each}</select></label>
+      <label class="inline small">Severity <select bind:value={minLevel}><option value={0}>any</option>{#each [2, 3, 4, 5] as n}<option value={n}>{SEV[n].name}+</option>{/each}</select></label>
+      {#if ruleF || hostF || minLevel}<button class="btn small ghost" onclick={() => { ruleF = ''; hostF = ''; minLevel = 0; }}>clear</button>{/if}
+    </div>
+    {#if ruleF && RULE_FOR(ruleF)}<p class="small" style="color:var(--fg2)">{RULE_FOR(ruleF).description}</p>{/if}
+    <div class="scroll" style="max-height:520px">
+      <table class="grid small"><tbody>
+        <tr><th></th><th>When</th><th>Host</th><th>Rule</th><th>Finding</th></tr>
+        {#each list.slice(0, 600) as a (a.id)}
+          <tr class="click" onclick={() => openDetail({ type: 'anomaly', id: a.id })}>
+            <td><Sev level={a.level_num} /></td><td class="nowrap">{fmtTs(a.ts, app.tz, false)}</td><td class="mono">{a.host ?? ''}</td><td class="nowrap">{a.rule_id}</td><td>{a.description}</td>
+          </tr>
+        {:else}
+          <tr><td colspan="5" class="mut">No findings with these filters.</td></tr>
+        {/each}
+      </tbody></table>
+    </div>
+  </div>
+</div>
+{#if tip}<div class="tooltip" style="left:{tip.x}px;top:{tip.y}px">{tip.text}</div>{/if}
+
+<style>
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 8px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px; display: flex; flex-direction: column; }
+  .tile .big { font-size: 22px; font-weight: 700; }
+  .tile .lbl { color: var(--mut); font-size: 12px; }
+  .rules { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 6px; }
+  .rule { text-align: left; display: grid; grid-template-columns: 54px 1fr; grid-template-rows: auto auto; gap: 0 8px; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--sevc); border-radius: var(--radius); padding: 6px 10px; cursor: pointer; font-size: 12px; }
+  .rule.none { opacity: .55; }
+  .rule.act { outline: 2px solid var(--accent); }
+  .rid { color: var(--mut); }
+  .rt { font-weight: 600; }
+  .rc { grid-column: 2; }
+  .cat { grid-column: 1; grid-row: 2; font-size: 11px; }
+  .seg { display: inline-flex; border: 1px solid var(--line2); border-radius: var(--radius); overflow: hidden; }
+  .seg button { background: var(--panel2); border: 0; padding: 3px 9px; cursor: pointer; font-size: 12px; }
+  .seg button.on { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
+  .multiples { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 12px; margin-top: 8px; }
+  .mult { background: var(--panel2); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 8px; }
+  .nowrap { white-space: nowrap; }
+  tr.click { cursor: pointer; }
+  tr.click:hover { background: var(--hover); }
+</style>

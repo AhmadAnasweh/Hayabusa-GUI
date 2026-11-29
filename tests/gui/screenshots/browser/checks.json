@@ -1,0 +1,275 @@
+[
+  {
+    "step": "case",
+    "check": "alert count card equals case database",
+    "pass": true,
+    "detail": "5439",
+    "screenshot": "01"
+  },
+  {
+    "step": "case",
+    "check": "event count card equals case database",
+    "pass": true,
+    "detail": "37364",
+    "screenshot": "01"
+  },
+  {
+    "step": "case",
+    "check": "provenance shows Hayabusa version and rules commit",
+    "pass": true,
+    "detail": "",
+    "screenshot": "02"
+  },
+  {
+    "step": "timeline",
+    "check": "detection count matches API",
+    "pass": true,
+    "detail": "Scroll to zoom · drag to pan · Shift + drag to select a time range · click a marker to open it. 2,125 detections in view (individual markers).",
+    "screenshot": "03"
+  },
+  {
+    "step": "timeline",
+    "check": "clicked marker opens the matching detection (rule + time)",
+    "pass": true,
+    "detail": "RDP Login from Localhost 2019-02-13 15:26:53.356 UTC",
+    "screenshot": "06"
+  },
+  {
+    "step": "timeline",
+    "check": "marker colour equals severity of its detection",
+    "pass": true,
+    "detail": "high",
+    "screenshot": "06"
+  },
+  {
+    "step": "timeline",
+    "check": "clicking overlapping markers lists exactly those detections",
+    "pass": true,
+    "detail": "14 rows for 14 markers",
+    "screenshot": "08"
+  },
+  {
+    "step": "summary",
+    "check": "every narrative sentence links to its source events",
+    "pass": true,
+    "detail": "301/301",
+    "screenshot": "11"
+  },
+  {
+    "step": "summary",
+    "check": "sentences cite the event source (channel, ID, record) or a link condition",
+    "pass": true,
+    "detail": "2019-11-26 23:55:00 UTC to 2019-11-26 23:55:02 UTC: Hayabusa rule \"Ntdsutil Abuse\" (medium) fired 4 times on DC1. Source: Application 326, records 1969, 1970, 1",
+    "screenshot": "11"
+  },
+  {
+    "step": "graph",
+    "check": "graph has nodes",
+    "pass": true,
+    "detail": "16",
+    "screenshot": "14"
+  },
+  {
+    "step": "graph",
+    "check": "edge tooltip shows time, user/IP and event IDs",
+    "pass": true,
+    "detail": "share access · Hayabusa detection (high)\nshare access \\\\*\\IPC$ as 3B\\backdoor\n1 event(s) · 2020-07-19 13:06:52 UTC → 2020-07-19 13:06:52 UTC\nuser: 3B\\backdoor\nIP: 172.16.66.1\nevent IDs: 5145\nclick: op",
+    "screenshot": "15"
+  },
+  {
+    "step": "graph",
+    "check": "clicking a detection edge opens the detections on exactly its events",
+    "pass": true,
+    "detail": "1 rows for 1 events",
+    "screenshot": "15"
+  },
+  {
+    "step": "graph",
+    "check": "analyst-view link panel shows the exact condition",
+    "pass": true,
+    "detail": "",
+    "screenshot": "17"
+  },
+  {
+    "step": "graph",
+    "check": "link condition values appear in its first evidence event",
+    "pass": true,
+    "detail": "",
+    "screenshot": "17"
+  },
+  {
+    "step": "process",
+    "check": "process panel shows the full command line from the event",
+    "pass": true,
+    "detail": "powershell",
+    "screenshot": "20"
+  },
+  {
+    "step": "search",
+    "check": "query level:high returns only high detections",
+    "pass": true,
+    "detail": "200 rows",
+    "screenshot": "23"
+  },
+  {
+    "step": "search",
+    "check": "high severity colour is the shared palette colour",
+    "pass": true,
+    "detail": "rgb(247, 103, 7)",
+    "screenshot": "23"
+  },
+  {
+    "step": "search",
+    "check": "detection panel shows rule title, rule ID, severity and ATT&CK",
+    "pass": true,
+    "detail": "",
+    "screenshot": "23"
+  },
+  {
+    "step": "search",
+    "check": "detection panel shows matched fields table",
+    "pass": true,
+    "detail": "Channel,EventID",
+    "screenshot": "23"
+  },
+  {
+    "step": "search",
+    "check": "row timestamp equals the alert timestamp (UTC, ms)",
+    "pass": true,
+    "detail": "2017-06-09 19:21:26.968 UTC vs 2017-06-09 19:21:26.968 UTC",
+    "screenshot": "23"
+  },
+  {
+    "step": "search",
+    "check": "alert time equals the raw event TimeCreated",
+    "pass": true,
+    "detail": "2017-06-09T19:21:26.968669Z",
+    "screenshot": "23"
+  },
+  {
+    "step": "search",
+    "check": "raw event panel time equals the event TimeCreated SystemTime",
+    "pass": true,
+    "detail": "2017-06-09 19:21:26.968 UTC · 2016DC · record 3139859 vs 2017-06-09T19:21:26.968669Z",
+    "screenshot": "24"
+  },
+  {
+    "step": "search",
+    "check": "raw event panel time equals the detection time",
+    "pass": true,
+    "detail": "2017-06-09 19:21:26.968 UTC vs 2017-06-09 19:21:26.968 UTC",
+    "screenshot": "24"
+  },
+  {
+    "step": "search",
+    "check": "raw event panel record id equals the detection record id",
+    "pass": true,
+    "detail": "2017-06-09 19:21:26.968 UTC · 2016DC · record 3139859",
+    "screenshot": "24"
+  },
+  {
+    "step": "search",
+    "check": "raw events tab is selected and lists events",
+    "pass": true,
+    "detail": "Raw events: 200",
+    "screenshot": "27"
+  },
+  {
+    "step": "annotations",
+    "check": "tag and note are listed",
+    "pass": true,
+    "detail": "",
+    "screenshot": "28"
+  },
+  {
+    "step": "export",
+    "check": "html export written",
+    "pass": true,
+    "detail": "E:\\soc-tool\\work\\cases\\evtx-attack-samples.case\\exports\\EVTX-ATTACK-SAMPLES-20261123T103324Z.html",
+    "screenshot": "30"
+  },
+  {
+    "step": "export",
+    "check": "pdf export written",
+    "pass": true,
+    "detail": "E:\\soc-tool\\work\\cases\\evtx-attack-samples.case\\exports\\EVTX-ATTACK-SAMPLES-20261123T103324Z.pdf",
+    "screenshot": "30"
+  },
+  {
+    "step": "export",
+    "check": "docx export written",
+    "pass": true,
+    "detail": "E:\\soc-tool\\work\\cases\\evtx-attack-samples.case\\exports\\EVTX-ATTACK-SAMPLES-20261123T103402Z.docx",
+    "screenshot": "30"
+  },
+  {
+    "step": "export",
+    "check": "csv export written",
+    "pass": true,
+    "detail": "E:\\soc-tool\\work\\cases\\evtx-attack-samples.case\\exports\\EVTX-ATTACK-SAMPLES-20261123T103402Z.csv",
+    "screenshot": "30"
+  },
+  {
+    "step": "export",
+    "check": "json export written",
+    "pass": true,
+    "detail": "E:\\soc-tool\\work\\cases\\evtx-attack-samples.case\\exports\\EVTX-ATTACK-SAMPLES-20261123T103402Z.json",
+    "screenshot": "30"
+  },
+  {
+    "step": "export",
+    "check": "ioc export written",
+    "pass": true,
+    "detail": "E:\\soc-tool\\work\\cases\\evtx-attack-samples.case\\exports\\EVTX-ATTACK-SAMPLES-20261123T103402Z.iocs.txt",
+    "screenshot": "30"
+  },
+  {
+    "step": "export",
+    "check": "sigma export written",
+    "pass": true,
+    "detail": "E:\\soc-tool\\work\\cases\\evtx-attack-samples.case\\exports\\EVTX-ATTACK-SAMPLES-20261123T103402Z.sigma",
+    "screenshot": "30"
+  },
+  {
+    "step": "export",
+    "check": "HTML report records Hayabusa version, rules commit and input SHA-256",
+    "pass": true,
+    "detail": "",
+    "screenshot": "31"
+  },
+  {
+    "step": "export",
+    "check": "HTML report is self-contained (no external URLs in src/href)",
+    "pass": true,
+    "detail": "",
+    "screenshot": "31"
+  },
+  {
+    "step": "export",
+    "check": "CSV rows carry hayabusa_version and evtx_sha256",
+    "pass": true,
+    "detail": "",
+    "screenshot": "31"
+  },
+  {
+    "step": "theme",
+    "check": "high severity colour identical in light theme",
+    "pass": true,
+    "detail": "",
+    "screenshot": "35"
+  },
+  {
+    "step": "timezone",
+    "check": "UTC/local toggle changes the time display",
+    "pass": true,
+    "detail": "2017-06-09 19:21:26.968 UTC -> 2017-06-09 22:21:26.968 +03:00",
+    "screenshot": "36"
+  },
+  {
+    "step": "global",
+    "check": "no JavaScript errors in the page during the whole run",
+    "pass": true,
+    "detail": "",
+    "screenshot": "38"
+  }
+]

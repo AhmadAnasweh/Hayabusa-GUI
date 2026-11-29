@@ -1,0 +1,21 @@
+﻿
+dataset                                                  evtx_files ingest_seconds hayabusa_lines vanilla_lines tool_ro
+                                                                                                                     ws
+-------                                                  ---------- -------------- -------------- ------------- -------
+hayabusa-sample-evtx                                            599           38.8          40653         32521   40653
+EVTX-ATTACK-SAMPLES                                             278           16.6           5439          5390    5439
+APT full attack steps (EVTX-to-MITRE-Attack, multi-host)         11           12.1           1115          1081    1115
+
+
+
+EVTX-ATTACK-SAMPLES [>= low] files=261 any-detection=222 micro P=26.7% R=50.6% macro P=28.3% R=43.7% FN=129 {"rule":129} FP=363 {"rule":128,"label":235}
+EVTX-ATTACK-SAMPLES [>= medium] files=261 any-detection=211 micro P=28.3% R=46.4% macro P=28.9% R=40.3% FN=140 {"rule":140} FP=306 {"rule":118,"label":188}
+EVTX-to-MITRE-Attack [>= low] files=271 any-detection=181 micro P=18.4% R=30.6% macro P=52.4% R=29.3% FN=188 {"rule":188} FP=368 {"label":191,"rule":177}
+EVTX-to-MITRE-Attack [>= medium] files=271 any-detection=154 micro P=19.5% R=24.7% macro P=51.3% R=22.0% FN=204 {"rule":204} FP=276 {"label":120,"rule":156}
+
+Name                           Value                                                                                   
+----                           -----                                                                                   
+browser                        {      {,         "step": "global",,         "check": "no JavaScript errors in the pa...
+GUI browser: 38/39 checks passed
+
+

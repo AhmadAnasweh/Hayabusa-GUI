@@ -1,0 +1,9 @@
+{
+  "name": "mdecrevoisier",
+  "description": "Windows Security/AD/RDP/SMB-focused rules (EVTX-to-MITRE-Attack author)",
+  "source": "https://github.com/mdecrevoisier/SIGMA-detection-rules",
+  "commit": "d61408af8769c74c96296b7ccc92d4bc3abb15af",
+  "commit_date": "2026-05-21",
+  "license": "CC0-1.0",
+  "files": 353
+}

@@ -1,0 +1,1 @@
+Mapping tables from https://github.com/Yamato-Security/sigma-to-hayabusa-converter commit e33d20e4f8b893fecbbfa451c3d7bcd4edfeeb5b (GPL-3.0, Yamato Security). Used unmodified by crates/core/src/sigma.rs, a Rust port of sigma-to-hayabusa-converter.py.

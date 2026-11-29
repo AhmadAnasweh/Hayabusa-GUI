@@ -1,0 +1,9 @@
+{
+  "name": "joesecurity",
+  "description": "Joe Security sandbox-derived malware behaviour rules",
+  "source": "https://github.com/joesecurity/sigma-rules",
+  "commit": "cb91be06c8c95ce63aa9aa5006a7835678136a96",
+  "commit_date": "2024-11-04",
+  "license": "GPL-3.0",
+  "files": 119
+}

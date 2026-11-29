@@ -1,0 +1,50 @@
+﻿[
+    {
+        "dataset":  "hayabusa-sample-evtx",
+        "evtx_files":  599,
+        "ingest_seconds":  38.8,
+        "hayabusa_lines":  40653,
+        "vanilla_lines":  32521,
+        "tool_rows":  40653,
+        "missing":  0,
+        "added":  0,
+        "alert_event_unresolved":  0,
+        "lost_vs_vanilla":  0,
+        "unexplained_extra":  0,
+        "rule_parse_errors":  0,
+        "correlation_fields_pass":  true,
+        "parity_pass":  true
+    },
+    {
+        "dataset":  "EVTX-ATTACK-SAMPLES",
+        "evtx_files":  278,
+        "ingest_seconds":  16.6,
+        "hayabusa_lines":  5439,
+        "vanilla_lines":  5390,
+        "tool_rows":  5439,
+        "missing":  0,
+        "added":  0,
+        "alert_event_unresolved":  0,
+        "lost_vs_vanilla":  0,
+        "unexplained_extra":  0,
+        "rule_parse_errors":  0,
+        "correlation_fields_pass":  true,
+        "parity_pass":  true
+    },
+    {
+        "dataset":  "APT full attack steps (EVTX-to-MITRE-Attack, multi-host)",
+        "evtx_files":  11,
+        "ingest_seconds":  12.1,
+        "hayabusa_lines":  1115,
+        "vanilla_lines":  1081,
+        "tool_rows":  1115,
+        "missing":  0,
+        "added":  0,
+        "alert_event_unresolved":  0,
+        "lost_vs_vanilla":  0,
+        "unexplained_extra":  0,
+        "rule_parse_errors":  0,
+        "correlation_fields_pass":  true,
+        "parity_pass":  true
+    }
+]

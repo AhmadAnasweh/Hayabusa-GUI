@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/server", "crates/app"]
+
+[workspace.package]
+version = "1.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_norway = "0.9"
+chrono = { version = "0.4", features = ["serde"] }
+# Same EVTX parser, same revision, as Hayabusa 4.4.0 (Cargo.toml of tag v4.4.0). Parsing only, no detection.
+evtx = { git = "https://github.com/Yamato-Security/hayabusa-evtx.git", rev = "152eb1b01d312ef504437184f02588d1d7608920" }
+tantivy = "0.27"
+rusqlite = { version = "0.43", features = ["bundled"] }
+sha2 = "0.11"
+hex = "0.4"
+walkdir = "2"
+rayon = "1"
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+docx-rs = "0.4"
+csv = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+axum = "0.8"
+tower-http = { version = "0.7", features = ["fs", "cors"] }
+log = "0.4"
+once_cell = "1"
+regex = "1"
+md-5 = "0.10"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "unwind"
+
+[profile.dev.package."*"]
+opt-level = 2

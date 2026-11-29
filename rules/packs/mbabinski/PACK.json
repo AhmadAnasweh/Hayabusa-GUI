@@ -1,0 +1,9 @@
+{
+  "name": "mbabinski",
+  "description": "Threat-intel driven process, file and network rules",
+  "source": "https://github.com/mbabinski/Sigma-Rules",
+  "commit": "9dea7a5c15cfd422ec320e7fabd93f0c3634181d",
+  "commit_date": "2025-11-25",
+  "license": "GPL-3.0",
+  "files": 226
+}

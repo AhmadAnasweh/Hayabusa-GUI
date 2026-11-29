@@ -1,0 +1,86 @@
+//! soc-core: everything behind 1.exe except the window.
+//!
+//! Hayabusa is the only detection engine. This crate runs it, reads its output, parses EVTX records
+//! (parsing only, with the same parser revision Hayabusa uses) so analysts can see the raw events,
+//! and links and displays what Hayabusa found. No module here decides whether an event is malicious.
+
+pub mod anomaly;
+pub mod api;
+pub mod case;
+pub mod drive;
+pub mod export;
+pub mod extract;
+pub mod graph;
+pub mod hayabusa;
+pub mod ingest;
+pub mod intel;
+pub mod ioc;
+pub mod links;
+pub mod live;
+pub mod narrative;
+pub mod pivot;
+pub mod net;
+pub mod rules;
+pub mod search;
+pub mod sigma;
+pub mod store;
+pub mod util;
+pub mod winnet;
+
+pub const TOOL_NAME: &str = "Hayabusa GUI";
+pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Pinned Hayabusa release. The binary's SHA-256 is checked before every run.
+pub const HAYABUSA_VERSION: &str = "4.4.0";
+pub const HAYABUSA_EXE_NAME: &str = "hayabusa-4.4.0-win-x64.exe";
+pub const HAYABUSA_ZIP_SHA256: &str = "ec2670062531723856e278b058473512884e8c5b8d2d1ad60e48c0c868fbf339";
+/// hayabusa-rules commit shipped inside the pinned release zip.
+pub const HAYABUSA_RULES_COMMIT: &str = "58f8f145c65ed0bc0dcf888efde4ca9ca87ba846";
+/// Hayabusa output profile added by this tool to Hayabusa's config/profiles.yaml.
+pub const HAYABUSA_PROFILE: &str = "soc-tool";
+
+/// Severity scale shared by every view. Numbers sort; names come from Hayabusa (`-b`).
+pub fn level_num(level: &str) -> i64 {
+    match level.to_ascii_lowercase().as_str() {
+        "critical" | "crit" => 5,
+        "high" => 4,
+        "medium" | "med" => 3,
+        "low" => 2,
+        "informational" | "info" => 1,
+        _ => 0,
+    }
+}
+
+/// Hayabusa writes ATT&CK tactics as abbreviations even with `-b` (config/mitre_tactics.txt of 4.4.0).
+/// Note: Hayabusa maps attack.defense-evasion to "Stealth" (ATT&CK's newer tactic split).
+pub const TACTICS: [(&str, &str); 15] = [
+    ("Recon", "Reconnaissance"),
+    ("ResDev", "Resource Development"),
+    ("InitAccess", "Initial Access"),
+    ("Exec", "Execution"),
+    ("Persis", "Persistence"),
+    ("PrivEsc", "Privilege Escalation"),
+    ("Stealth", "Stealth (incl. Defense Evasion)"),
+    ("DefImpair", "Defense Impairment"),
+    ("CredAccess", "Credential Access"),
+    ("Disc", "Discovery"),
+    ("LatMov", "Lateral Movement"),
+    ("Collect", "Collection"),
+    ("C2", "Command and Control"),
+    ("Exfil", "Exfiltration"),
+    ("Impact", "Impact"),
+];
+pub fn tactic_name(abbrev: &str) -> &str {
+    TACTICS.iter().find(|(a, _)| *a == abbrev).map(|x| x.1).unwrap_or(abbrev)
+}
+
+pub fn level_name(n: i64) -> &'static str {
+    match n {
+        5 => "critical",
+        4 => "high",
+        3 => "medium",
+        2 => "low",
+        1 => "informational",
+        _ => "unknown",
+    }
+}

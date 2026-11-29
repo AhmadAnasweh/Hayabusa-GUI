@@ -1,0 +1,163 @@
+title: Explicit Credentials Followed By Network Logon With Same Account
+id: 5c0c8f2e-1d3b-4f7a-9a61-3e2f9b6d7a01
+status: test
+description: |
+    A process used explicit credentials (Security 4648) for an account, and within 2 minutes a network
+    logon (Security 4624, logon type 3) by the same account was recorded. When the two events come from
+    different hosts this indicates credential use from the first host against the second (lateral movement).
+    Sigma correlation run by Hayabusa. group-by uses TargetUserName, which exists in both referenced rules
+    (Hayabusa 4.4.0 ignores correlation aliases, see docs/hayabusa-findings.md).
+references:
+    - https://attack.mitre.org/techniques/T1021/
+author: soc-tool
+date: 2026-11-23
+tags:
+    - attack.lateral-movement
+    - attack.t1021
+    - attack.t1078
+correlation:
+    type: temporal_ordered
+    rules:
+        - soc_explicit_creds_remote
+        - soc_network_logon
+    group-by:
+        - TargetUserName
+    timespan: 2m
+falsepositives:
+    - Administrators using runas or mapped drives with alternate credentials
+    - Both events on the same host (check the Computer of each contributing detection)
+level: medium
+ruletype: Sigma
+---
+title: Same Account Network Logons To Many Hosts
+id: 5c0c8f2e-1d3b-4f7a-9a61-3e2f9b6d7a02
+status: test
+description: |
+    One account performed network logons (Security 4624, type 3) on three or more different computers
+    within 15 minutes. Value-count correlation on the Computer field, grouped by TargetUserName.
+references:
+    - https://attack.mitre.org/techniques/T1021/002/
+author: soc-tool
+date: 2026-11-23
+tags:
+    - attack.lateral-movement
+    - attack.t1021.002
+correlation:
+    type: value_count
+    rules:
+        - soc_network_logon
+    group-by:
+        - TargetUserName
+    timespan: 15m
+    condition:
+        gte: 3
+        field: Computer
+falsepositives:
+    - Service, backup or management accounts that touch many hosts
+level: medium
+ruletype: Sigma
+---
+title: Failed Logons From One Source Address Against Many Hosts
+id: 5c0c8f2e-1d3b-4f7a-9a61-3e2f9b6d7a03
+status: test
+description: |
+    One source IP address produced failed logons (Security 4625) on three or more different computers within
+    10 minutes (password spraying or credential stuffing across endpoints). Value-count on Computer, grouped by IpAddress.
+references:
+    - https://attack.mitre.org/techniques/T1110/003/
+author: soc-tool
+date: 2026-11-23
+tags:
+    - attack.credential-access
+    - attack.t1110.003
+correlation:
+    type: value_count
+    rules:
+        - soc_failed_logon_with_ip
+    group-by:
+        - IpAddress
+    timespan: 10m
+    condition:
+        gte: 3
+        field: Computer
+falsepositives:
+    - Misconfigured service using a stale password against several servers
+level: medium
+ruletype: Sigma
+---
+title: Explicit Credentials For Remote Server (soc-tool correlation base)
+id: 5c0c8f2e-1d3b-4f7a-9a61-3e2f9b6d7a11
+name: soc_explicit_creds_remote
+status: test
+description: Base rule for the cross-host correlations. Security 4648 with a remote target server.
+author: soc-tool
+date: 2026-11-23
+logsource:
+    product: windows
+    service: security
+detection:
+    selection:
+        Channel: Security
+        EventID: 4648
+    filter_local:
+        TargetServerName:
+            - 'localhost'
+            - '-'
+            - ''
+    filter_machine:
+        TargetUserName|endswith: '$'
+    condition: selection and not filter_local and not filter_machine
+falsepositives:
+    - Normal use of alternate credentials
+level: informational
+ruletype: Sigma
+---
+title: Network Logon By User Account (soc-tool correlation base)
+id: 5c0c8f2e-1d3b-4f7a-9a61-3e2f9b6d7a12
+name: soc_network_logon
+status: test
+description: Base rule for the cross-host correlations. Security 4624 logon type 3 by a non-machine, non-anonymous account.
+author: soc-tool
+date: 2026-11-23
+logsource:
+    product: windows
+    service: security
+detection:
+    selection:
+        Channel: Security
+        EventID: 4624
+        LogonType: 3
+    filter_machine:
+        TargetUserName|endswith: '$'
+    filter_anon:
+        TargetUserName: 'ANONYMOUS LOGON'
+    condition: selection and not filter_machine and not filter_anon
+falsepositives:
+    - Normal file share and management access
+level: informational
+ruletype: Sigma
+---
+title: Failed Logon With Source Address (soc-tool correlation base)
+id: 5c0c8f2e-1d3b-4f7a-9a61-3e2f9b6d7a13
+name: soc_failed_logon_with_ip
+status: test
+description: Base rule for the cross-host correlations. Security 4625 with a source IP address.
+author: soc-tool
+date: 2026-11-23
+logsource:
+    product: windows
+    service: security
+detection:
+    selection:
+        Channel: Security
+        EventID: 4625
+    filter_noip:
+        IpAddress:
+            - '-'
+            - '127.0.0.1'
+            - '::1'
+    condition: selection and not filter_noip
+falsepositives:
+    - Mistyped passwords
+level: informational
+ruletype: Sigma

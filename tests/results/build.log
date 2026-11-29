@@ -1,0 +1,52 @@
+﻿Hayabusa bundle: 11.1 MB
+1795429837874 START "e:\\soc-tool\\frontend"
+1795429837876 COMPLETED 120 FILES 0 ERRORS 0 WARNINGS 0 FILES_WITH_PROBLEMS
+1:30:39 PM [vite-plugin-svelte] no Svelte config found at E:/soc-tool/frontend - using default configuration.
+vite v8.3.8 building client environment for production...
+transforming...
+✓ 162 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                    0.63 kB │ gzip:   0.39 kB
+dist/assets/index-BAKuWZxX.css    12.78 kB │ gzip:   3.28 kB
+dist/assets/dist-js-QGCSw_gu.js    0.17 kB │ gzip:   0.16 kB
+dist/assets/core-BrXq0wPV.js       1.12 kB │ gzip:   0.55 kB
+dist/assets/webview-D7O9LPwI.js   17.56 kB │ gzip:   3.86 kB
+dist/assets/index-Dble7P5o.js    767.25 kB │ gzip: 244.09 kB
+
+✓ built in 969ms
+powershell :     Finished `release` profile [optimized] target(s) in 2.42s
+At line:1 char:607
++ ... rt-Sleep 2; powershell -NoProfile -ExecutionPolicy Bypass -File E:\so ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Finished `r...get(s) in 2.42s:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+     Running unittests src\lib.rs (target\release\build\soc-core/3f29f30a31aa6589\out\soc_core-3f29f30a31aa6589.exe)
+
+running 13 tests
+test hayabusa::tests::args_are_explicit ... ok
+test extract::tests::normalize_evtx_shape ... ok
+test extract::tests::network_logon_edges ... ok
+test hayabusa::tests::parses_detection_and_correlation_rows ... ok
+test util::tests::hostkey ... ok
+test rules::tests::extracts_fields_and_modifiers ... ok
+test util::tests::ips ... ok
+test util::tests::uid_roundtrip ... ok
+test hayabusa::tests::generate_injection_keeps_yaml_valid ... ok
+test ioc::tests::detects_types ... ok
+test ioc::tests::renders_valid_yaml_with_required_fields ... ok
+test links::tests::cross_host_links_conditions_and_skew ... ok
+test links::tests::skew_beyond_pair_window_is_still_estimated_but_not_linked ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+   Doc-tests soc_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Compiling soc-app v1.0.0 (E:\soc-tool\crates\app)
+    Finished `release` profile [optimized] target(s) in 1m 48s
+dist\1.exe 35.3 MB  SHA-256 CD90B248D669B1132FABB843EEB1209F1F791D1A794EC86BE1F7FED9AE12C661

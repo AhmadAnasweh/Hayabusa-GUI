@@ -1,0 +1,12 @@
+[hash] Hashed 150/278 files files 0/278 events 0 alerts 0
+[hash] Hashed 275/278 files files 0/278 events 0 alerts 0
+[rules] Phase: rules files 0/278 events 0 alerts 0
+[scan] hayabusa: Total file size: 46.5 MiB files 256/278 events 9989 alerts 0
+[scan] hayabusa: Total file size: 46.5 MiB files 277/278 events 20255 alerts 0
+[scan] hayabusa: Total file size: 46.5 MiB files 277/278 events 30255 alerts 0
+[scan] Writing 1826 entities files 278/278 events 37364 alerts 0
+[scan] hayabusa: Total detection rules: 4,696 files 278/278 events 37364 alerts 0
+[alerts] Phase: alerts files 278/278 events 37364 alerts 0
+[alerts] Phase: alerts files 278/278 events 37364 alerts 5000
+[link] Indexing fired rules files 278/278 events 37364 alerts 5439
+[done] Ingest complete files 278/278 events 37364 alerts 5439

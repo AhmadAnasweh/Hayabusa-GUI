@@ -1,0 +1,37 @@
+[
+ {
+  "src": "D:\\SOC-Tools\\soc-tool\\work\\datasets\\EVTX-ATTACK-SAMPLES\\EVTX-ATTACK-SAMPLES-master\\Lateral Movement\\LM_WMI_4624_4688_TargetHost.evtx",
+  "out": "fakelab-srv01.evtx",
+  "replace": {
+   "WIN-77LTAPHIQ1R": "FAKELAB-SRV01ZZ",
+   "10.0.2.17": "192.0.2.7",
+   "Administrator": "zzplantadmin1"
+  }
+ },
+ {
+  "src": "D:\\SOC-Tools\\soc-tool\\work\\datasets\\EVTX-ATTACK-SAMPLES\\EVTX-ATTACK-SAMPLES-master\\Lateral Movement\\LM_WMI_4624_4688_TargetHost.evtx",
+  "out": "fakelab-srv02.evtx",
+  "replace": {
+   "WIN-77LTAPHIQ1R": "FAKELAB-SRV02ZZ",
+   "10.0.2.17": "192.0.2.7",
+   "Administrator": "zzplantadmin1"
+  }
+ },
+ {
+  "src": "D:\\SOC-Tools\\soc-tool\\work\\datasets\\EVTX-ATTACK-SAMPLES\\EVTX-ATTACK-SAMPLES-master\\Lateral Movement\\LM_sysmon_psexec_smb_meterpreter.evtx",
+  "out": "fkws03.evtx",
+  "replace": {
+   "IEWIN7": "FKWS03",
+   "10.0.2.18": "192.0.2.7",
+   "6C05E11399B7E3C8ED31BAE72014CF249C144A8F4A2C54A758EB2E6FAD47AEC7": "DEADBEEFCAFEF00D0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+   "powershell.exe": "zzplantxyz.exe"
+  }
+ },
+ {
+  "src": "D:\\SOC-Tools\\soc-tool\\work\\datasets\\EVTX-ATTACK-SAMPLES\\EVTX-ATTACK-SAMPLES-master\\Lateral Movement\\LM_sysmon_3_12_13_1_SharpRDP.evtx",
+  "out": "fakelabws04.evtx",
+  "replace": {
+   "MSEDGEWIN10": "FAKELABWS04"
+  }
+ }
+]

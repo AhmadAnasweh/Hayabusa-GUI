@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Main window: app commands, native open dialogs, drag-and-drop events. No shell, no filesystem plugin, no network.","local":true,"windows":["main"],"permissions":["core:default","dialog:allow-open","dialog:allow-message","dialog:allow-ask"]}}

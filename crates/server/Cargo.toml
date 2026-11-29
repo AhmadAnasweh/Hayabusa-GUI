@@ -1,0 +1,17 @@
+[package]
+name = "soc-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "soc-server"
+path = "src/main.rs"
+
+[dependencies]
+soc-core = { path = "../core" }
+anyhow.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+axum.workspace = true
+tower-http.workspace = true

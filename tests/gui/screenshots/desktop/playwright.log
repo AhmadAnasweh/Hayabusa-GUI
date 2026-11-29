@@ -1,0 +1,17 @@
+
+Running 10 tests using 1 worker
+
+(node:1816) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ok  1 e2e\gui.spec.ts:68:1 › 01 onboarding and case overview (1.8s)
+  ok  2 e2e\gui.spec.ts:85:1 › 02 timeline (10.6s)
+  ok  3 e2e\gui.spec.ts:156:1 › 03 attack summary for the selected range (3.6s)
+  ok  4 e2e\gui.spec.ts:177:1 › 04 network graph (11.8s)
+  ok  5 e2e\gui.spec.ts:238:1 › 05 process tree (5.1s)
+  ok  6 e2e\gui.spec.ts:262:1 › 06 search: detections, raw events, filters (6.7s)
+  ok  7 e2e\gui.spec.ts:322:1 › 07 annotations (3.6s)
+  ok  8 e2e\gui.spec.ts:345:1 › 08 export (19.7s)
+  ok  9 e2e\gui.spec.ts:376:1 › 09 theme and time zone (11.5s)
+  ok 10 e2e\gui.spec.ts:404:1 › 10 all checks passed (4ms)
+
+  10 passed (1.3m)
