@@ -3,6 +3,11 @@ name = "soc-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Hayabusa GUI web server (127.0.0.1 only) and headless command line"
+
+[lib]
+name = "soc_server"
+path = "src/lib.rs"
 
 [[bin]]
 name = "soc-server"
@@ -12,6 +17,13 @@ path = "src/main.rs"
 soc-core = { path = "../core" }
 anyhow.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util"] }
 axum.workspace = true
-tower-http.workspace = true
+parking_lot.workspace = true
+crossbeam-channel.workspace = true
+log.workspace = true
+chrono.workspace = true
+hex.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.3"
+percent-encoding = "2"

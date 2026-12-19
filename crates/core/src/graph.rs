@@ -172,17 +172,17 @@ pub fn timeline(c: &Connection, r: &TimelineRequest) -> Result<Value> {
     let (emin, emax): (Option<i64>, Option<i64>) = c.query_row("SELECT MIN(first_ts), MAX(last_ts) FROM files", [], |x| Ok((x.get(0)?, x.get(1)?)))?;
     let lo = r.from_ts.or(dmin).unwrap_or(0);
     let hi = r.to_ts.or(dmax).unwrap_or(0);
-    let max_items = if r.max_items == 0 { 4000 } else { r.max_items };
+    let max_items = if r.max_items == 0 { 4000 } else { r.max_items.min(50_000) };
     // correlation detections spanning several computers ("A ¦ B ¦ C") share one lane instead of one each
     let lane_col = if r.lane == "user" { "COALESCE(NULLIF(json_extract(users,'$[0]'),''),'(no user)')" } else { "CASE WHEN instr(host, '¦') > 0 THEN 'Cross-host correlations' ELSE host END" };
     let n: i64 = c.query_row(&format!("SELECT COUNT(*) FROM alerts WHERE ts BETWEEN ?1 AND ?2 AND level_num >= ?3{extra}"), rusqlite::params![lo, hi, r.min_level], |x| x.get(0))?;
-    let lanes = query_json(c, &format!("SELECT {lane_col} AS lane, COUNT(*) AS n, MAX(level_num) AS level FROM alerts WHERE ts BETWEEN ?1 AND ?2 AND level_num >= ?3{extra} GROUP BY lane ORDER BY level DESC, n DESC LIMIT 200"), &[&lo, &hi, &r.min_level])?;
+    let lanes = query_json(c, &format!("SELECT {lane_col} AS lane, COUNT(*) AS n, MAX(level_num) AS level FROM alerts WHERE ts BETWEEN ?1 AND ?2 AND level_num >= ?3{extra} GROUP BY lane ORDER BY level DESC, n DESC LIMIT 5000"), &[&lo, &hi, &r.min_level])?;
     let mut out = json!({"from_ts": lo, "to_ts": hi, "data_min": dmin.or(emin), "data_max": dmax.or(emax), "total": n, "lanes": lanes});
     if n as usize <= max_items {
         out["mode"] = json!("items");
         out["items"] = json!(query_json(
             c,
-            &format!("SELECT id, ts, host, {lane_col} AS lane, level_num AS level, rule_title, rule_id, uid, event_id, channel, is_correlation, mitre_tags, source, source_name FROM alerts WHERE ts BETWEEN ?1 AND ?2 AND level_num >= ?3{extra} ORDER BY ts LIMIT ?4"),
+            &format!("SELECT id, ts, host, {lane_col} AS lane, level_num AS level, rule_title, rule_id, uid, event_id, channel, is_correlation, mitre_tags, mitre_tactics, source, source_name FROM alerts WHERE ts BETWEEN ?1 AND ?2 AND level_num >= ?3{extra} ORDER BY ts LIMIT ?4"),
             &[&lo, &hi, &r.min_level, &(max_items as i64)],
         )?);
     } else {

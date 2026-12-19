@@ -35,6 +35,8 @@ pub struct AppState {
     pub quit: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// set by the web server: address, start time, connected windows
     pub server_info: RwLock<Value>,
+    /// set by the launcher: restart elevated (live collection of the Security log needs administrator rights)
+    pub elevate: Mutex<Option<Box<dyn Fn() -> std::result::Result<(), String> + Send + Sync>>>,
 }
 
 /// The `rules` folder that ships next to the executable (dist\rules). Developers running from
@@ -69,7 +71,7 @@ impl AppState {
         Self {
             case: RwLock::new(None), progress: Arc::new(Mutex::new(Progress::default())), dist: RwLock::new(dist), dist_error: RwLock::new(err), settings_dir, mode: mode.into(), rules_root,
             intel: Arc::new(Mutex::new(crate::intel::IntelProgress::default())), intel_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)), intel_after_ingest: Mutex::new(Vec::new()),
-            bus: Arc::new(crate::events::EventBus::default()), marks_cache: Mutex::new(None), quit: Mutex::new(None), server_info: RwLock::new(Value::Null),
+            bus: Arc::new(crate::events::EventBus::default()), marks_cache: Mutex::new(None), quit: Mutex::new(None), server_info: RwLock::new(Value::Null), elevate: Mutex::new(None),
         }
     }
     fn case(&self) -> Result<Arc<Case>> {
@@ -548,7 +550,8 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
                 let md = e.metadata().ok();
                 let isdir = md.as_ref().map(|m| m.is_dir()).unwrap_or(false);
                 let name = e.file_name().to_string_lossy().into_owned();
-                if isdir || name.to_ascii_lowercase().ends_with(".evtx") || name == "case.json" || name.ends_with(".txt") || name.ends_with(".yml") {
+                let lower = name.to_ascii_lowercase();
+                if isdir || [".evtx", ".txt", ".yml", ".yaml", ".csv", ".json", ".jsonl"].iter().any(|x| lower.ends_with(x)) || name == "case.json" {
                     entries.push(json!({"name": name, "path": e.path().to_string_lossy(), "dir": isdir, "size": md.map(|m| m.len()).unwrap_or(0)}));
                 }
             }
@@ -935,6 +938,7 @@ fn start_ingest(st: &Arc<AppState>, c: Arc<Case>, dist: HayabusaDist, req: Inges
                 Ok(_) => {
                     if let Some(c) = st2.case.read().clone() {
                         *c.discover.write() = None;
+                        *c.discover_state.lock() = Default::default();
                         crate::discover::ensure(&c, Some(publisher(&st2)));
                     }
                     st2.bus.publish(json!({"type": "analysis", "ok": true}));
@@ -1031,6 +1035,7 @@ fn dispatch_web(st: &Arc<AppState>, method: &str, params: &Value) -> Option<Resu
             "discover.rebuild" => {
                 let c = st.case()?;
                 *c.discover.write() = None;
+                *c.discover_state.lock() = Default::default();
                 let _ = std::fs::write(crate::discover::root_dir(&c.dir).join("CURRENT"), "");
                 crate::discover::ensure(&c, Some(publisher(st)));
                 json!({"started": true})
@@ -1213,6 +1218,7 @@ fn dispatch_web(st: &Arc<AppState>, method: &str, params: &Value) -> Option<Resu
                     .spawn(move || {
                         let r = crate::import::import_files(&c, &files, &st2.progress);
                         *c.discover.write() = None;
+                        *c.discover_state.lock() = Default::default();
                         crate::discover::ensure(&c, Some(publisher(&st2)));
                         st2.bus.publish(json!({"type": "analysis", "ok": r.is_ok(), "import": r.as_ref().ok()}));
                     })
@@ -1236,6 +1242,23 @@ fn dispatch_web(st: &Arc<AppState>, method: &str, params: &Value) -> Option<Resu
                 st.bus.publish(json!({"type": "quit"}));
                 if let Some(q) = st.quit.lock().as_ref() {
                     q();
+                }
+                json!({"ok": true})
+            }
+            "app.set_port" => {
+                // the launcher's fixed port (0 = random), used at the next start
+                let port = oi(params, "port").unwrap_or(0);
+                if port != 0 && !(1024..=65535).contains(&port) {
+                    bail!("choose a port between 1024 and 65535 (or leave it empty for a random port)");
+                }
+                crate::uistate::write_atomic(&st.settings_dir.join("launcher.json"), json!({"port": port}).to_string().as_bytes())?;
+                json!({"ok": true})
+            }
+            "app.relaunch_elevated" => {
+                ensure_idle(st)?;
+                match st.elevate.lock().as_ref() {
+                    Some(f) => f().map_err(|e| anyhow!("elevation: {e}"))?,
+                    None => bail!("elevation: only the Hayabusa GUI launcher can restart as administrator"),
                 }
                 json!({"ok": true})
             }

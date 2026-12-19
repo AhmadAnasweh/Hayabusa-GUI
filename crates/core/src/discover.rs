@@ -247,6 +247,7 @@ struct Sorted {
 
 pub struct DiscoverIndex {
     pub dir: PathBuf,
+    #[allow(dead_code)]
     index: Index,
     reader: IndexReader,
     f: DF,
@@ -710,6 +711,17 @@ impl DiscoverIndex {
             *s = BuildState { running: true, phase: "reading detections".into(), started: Some(crate::util::now_iso()), ..Default::default() };
         }
         let r = Self::build_inner(case_dir, state, t0);
+        if r.is_err() {
+            // a failed build leaves nothing behind
+            if let Ok(rd) = std::fs::read_dir(root_dir(case_dir)) {
+                let cur = std::fs::read_to_string(root_dir(case_dir).join("CURRENT")).unwrap_or_default();
+                for e in rd.flatten() {
+                    if e.path().is_dir() && e.file_name().to_string_lossy() != cur.trim() && e.file_name().to_string_lossy().ends_with(&format!("-{}", std::process::id())) {
+                        let _ = std::fs::remove_dir_all(e.path());
+                    }
+                }
+            }
+        }
         let mut s = state.lock();
         s.running = false;
         s.secs = t0.elapsed().as_secs_f64();
@@ -742,6 +754,8 @@ impl DiscoverIndex {
         register(&index);
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
         let mut writer: IndexWriter = index.writer_with_num_threads(threads, (threads * 150_000_000).min(1_200_000_000))?;
+        // no merges in the background while building: one explicit merge at the end
+        writer.set_merge_policy(Box::new(tantivy::indexer::NoMergePolicy));
         // rows are read on this thread and turned into documents in parallel, in chunks
         let mut st = db.prepare(&format!("{ROW_SQL} ORDER BY a.id"))?;
         let mut rows = st.query([])?;
@@ -1964,8 +1978,12 @@ pub fn ensure(case: &crate::case::Case, publish: Option<crate::events::Publish>)
     if let Some(d) = case.discover.read().clone() {
         return Some(d);
     }
-    if case.discover_state.lock().running {
-        return None;
+    {
+        let s = case.discover_state.lock();
+        // building, or failed: a failed build is not retried by itself (discover.rebuild does)
+        if s.running || (s.error.is_some() && s.phase == "failed") {
+            return None;
+        }
     }
     // up to date on disk?
     let current = {
