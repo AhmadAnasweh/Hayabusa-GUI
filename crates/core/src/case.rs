@@ -57,6 +57,9 @@ pub struct Case {
     pub db: Mutex<Connection>,
     pub index: SearchIndex,
     pub manifest: RwLock<Manifest>,
+    /// the detections index of the Search page and the Hayabusa Timeline (built in the background when missing)
+    pub discover: std::sync::Arc<RwLock<Option<std::sync::Arc<crate::discover::DiscoverIndex>>>>,
+    pub discover_state: crate::discover::BuildHandle,
     /// stops the background maintenance (journal folding, warm-up) when the case is closed
     stop_background: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -72,7 +75,7 @@ impl Case {
         if dir.join("case.json").exists() {
             bail!("A case already exists at {}", dir.display());
         }
-        for sub in ["hayabusa", "rules", "evidence", "exports", "index"] {
+        for sub in ["hayabusa", "rules", "evidence", "exports", "index", "discover"] {
             std::fs::create_dir_all(dir.join(sub))?;
         }
         let now = crate::util::now_iso();
@@ -106,9 +109,18 @@ impl Case {
         }
         let stop_background = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         store::background_maintenance(&dir.join("case.sqlite"), stop_background.clone());
+        crate::inv::init(&db)?;
         let index = SearchIndex::open_or_create(&dir.join("index"))?;
         index.reload()?;
-        Ok(Self { dir: dir.to_path_buf(), db: Mutex::new(db), index, manifest: RwLock::new(m), stop_background })
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            db: Mutex::new(db),
+            index,
+            manifest: RwLock::new(m),
+            discover: Default::default(),
+            discover_state: Default::default(),
+            stop_background,
+        })
     }
 
     /// Stop the warm-up (an analysis is starting: it writes the database, reading it now only costs disk time).

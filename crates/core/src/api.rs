@@ -27,6 +27,14 @@ pub struct AppState {
     pub intel_stop: Arc<std::sync::atomic::AtomicBool>,
     /// providers to check right after the analysis that is running (asked before it started)
     pub intel_after_ingest: Mutex<Vec<crate::intel::Provider>>,
+    /// live changes for every open page and window (streamed by the web server)
+    pub bus: Arc<crate::events::EventBus>,
+    /// marks of the open case, cached per revision (searches join them)
+    marks_cache: Mutex<Option<(PathBuf, u64, Arc<crate::discover::Marks>)>>,
+    /// set by the web server: how to end the program cleanly ("Quit")
+    pub quit: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// set by the web server: address, start time, connected windows
+    pub server_info: RwLock<Value>,
 }
 
 /// The `rules` folder that ships next to the executable (dist\rules). Developers running from
@@ -61,6 +69,7 @@ impl AppState {
         Self {
             case: RwLock::new(None), progress: Arc::new(Mutex::new(Progress::default())), dist: RwLock::new(dist), dist_error: RwLock::new(err), settings_dir, mode: mode.into(), rules_root,
             intel: Arc::new(Mutex::new(crate::intel::IntelProgress::default())), intel_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)), intel_after_ingest: Mutex::new(Vec::new()),
+            bus: Arc::new(crate::events::EventBus::default()), marks_cache: Mutex::new(None), quit: Mutex::new(None), server_info: RwLock::new(Value::Null),
         }
     }
     fn case(&self) -> Result<Arc<Case>> {
@@ -109,6 +118,9 @@ fn oi(v: &Value, k: &str) -> Option<i64> {
 }
 
 pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Value> {
+    if let Some(r) = dispatch_web(st, method, params) {
+        return r;
+    }
     match method {
         "status" => {
             let case = st.case.read().clone();
@@ -123,6 +135,8 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
                 "progress": st.progress.lock().clone(), "elevated": crate::live::is_elevated(),
                 "recent": st.recent(),
                 "intel": intel,
+                "discover": case.as_ref().map(|c| json!({"ready": c.discover.read().is_some(), "state": &*c.discover_state.lock()})),
+                "server": st.server_info.read().clone(),
             }))
         }
         "progress" => Ok(json!(st.progress.lock().clone())),
@@ -130,23 +144,28 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
             ensure_idle(st)?;
             let dir = PathBuf::from(s(params, "dir")?);
             let name = params.get("name").and_then(Value::as_str).unwrap_or("case");
-            let c = Case::create(&dir, name)?;
-            *st.case.write() = Some(Arc::new(c));
+            let c = Arc::new(Case::create(&dir, name)?);
+            *st.case.write() = Some(c);
             st.remember(&dir.to_string_lossy());
+            st.bus.publish(json!({"type": "case", "dir": dir.to_string_lossy()}));
             Ok(json!({"dir": dir.to_string_lossy()}))
         }
         "case.open" => {
             ensure_idle(st)?;
             let dir = PathBuf::from(s(params, "dir")?);
-            let c = Case::open(&dir)?;
-            *st.case.write() = Some(Arc::new(c));
+            let c = Arc::new(Case::open(&dir)?);
+            *st.case.write() = Some(c.clone());
             st.remember(&dir.to_string_lossy());
             *st.progress.lock() = Progress::default();
+            // the detections index is checked (and built in the background if needed) right away
+            crate::discover::ensure(&c, Some(publisher(st)));
+            st.bus.publish(json!({"type": "case", "dir": dir.to_string_lossy()}));
             Ok(json!({"dir": dir.to_string_lossy()}))
         }
         "case.close" => {
             ensure_idle(st)?;
             *st.case.write() = None;
+            st.bus.publish(json!({"type": "case", "dir": null}));
             Ok(json!({}))
         }
         "case.overview" => {
@@ -909,8 +928,16 @@ fn start_ingest(st: &Arc<AppState>, c: Arc<Case>, dist: HayabusaDist, req: Inges
         .spawn(move || {
             let dir = c.dir.clone();
             match crate::ingest::run_ingest(c, dist, req, prog, Some(cal)) {
-                Err(e) => log::error!("ingest failed: {e:#}"),
+                Err(e) => {
+                    log::error!("ingest failed: {e:#}");
+                    st2.bus.publish(json!({"type": "analysis", "ok": false}));
+                }
                 Ok(_) => {
+                    if let Some(c) = st2.case.read().clone() {
+                        *c.discover.write() = None;
+                        crate::discover::ensure(&c, Some(publisher(&st2)));
+                    }
+                    st2.bus.publish(json!({"type": "analysis", "ok": true}));
                     // the threat-intel lookup the analyst asked for before the analysis
                     let provs = std::mem::take(&mut *st2.intel_after_ingest.lock());
                     if !provs.is_empty() {
@@ -933,4 +960,291 @@ pub fn flatten_raw(raw: &Value) -> Value {
     m.insert("Computer".into(), json!(n.computer));
     m.insert("Provider_Name".into(), json!(n.provider));
     Value::Object(m)
+}
+
+
+pub fn publisher(st: &Arc<AppState>) -> crate::events::Publish {
+    let bus = st.bus.clone();
+    Arc::new(move |v| bus.publish(v))
+}
+
+/// Phases offered by default (the analyst can rename, recolour and add phases in the UI).
+pub const DEFAULT_PHASES: &[&str] = &[
+    "Initial Access", "Execution", "Persistence", "Privilege Escalation", "Defense Evasion", "Credential Access", "Discovery",
+    "Lateral Movement", "Collection", "C2", "Exfiltration", "Impact", "Post-Exploitation",
+];
+
+fn origin(params: &Value) -> Value {
+    params.get("_origin").cloned().unwrap_or(Value::Null)
+}
+
+impl AppState {
+    /// The open case's marks (cached per revision) and the revision.
+    pub fn marks_for(&self, c: &Case) -> Result<(Arc<crate::discover::Marks>, u64)> {
+        let db = c.db.lock();
+        let rev = crate::inv::rev(&db)?;
+        let mut g = self.marks_cache.lock();
+        if let Some((d, r, m)) = &*g {
+            if d == &c.dir && *r == rev {
+                return Ok((m.clone(), rev));
+            }
+        }
+        let m = Arc::new(crate::inv::marks(&db)?);
+        *g = Some((c.dir.clone(), rev, m.clone()));
+        Ok((m, rev))
+    }
+    fn phases(&self) -> Vec<String> {
+        let g = crate::uistate::get_global(&self.settings_dir);
+        let custom: Vec<String> = g.get("phases").and_then(Value::as_array).map(|a| a.iter().filter_map(|p| p.get("name").and_then(Value::as_str).map(String::from)).collect()).unwrap_or_default();
+        if custom.is_empty() {
+            DEFAULT_PHASES.iter().map(|s| s.to_string()).collect()
+        } else {
+            custom
+        }
+    }
+}
+
+fn discover_index(st: &Arc<AppState>, c: &Arc<Case>) -> Result<Arc<crate::discover::DiscoverIndex>> {
+    match crate::discover::ensure(c, Some(publisher(st))) {
+        Some(ix) => Ok(ix),
+        None => {
+            let s = c.discover_state.lock().clone();
+            if let Some(e) = s.error.filter(|_| !s.running) {
+                bail!("index_failed: the detections index could not be built: {e}");
+            }
+            let pct = if s.total > 0 { 100.0 * s.done as f64 / s.total as f64 } else { 0.0 };
+            bail!("indexing: preparing the detections index for search ({pct:.0}% of {} detections, {})", s.total, s.phase)
+        }
+    }
+}
+
+/// Methods of the web UI: the detections index (Search page, Hayabusa Timeline), the investigation (marks and
+/// timeline entries), shared view state, importing Hayabusa results, and the app itself.
+fn dispatch_web(st: &Arc<AppState>, method: &str, params: &Value) -> Option<Result<Value>> {
+    let r = (|| -> Result<Value> {
+        Ok(match method {
+            "discover.status" => {
+                let c = st.case()?;
+                let ready = crate::discover::ensure(&c, Some(publisher(st))).is_some();
+                json!({"ready": ready, "state": &*c.discover_state.lock()})
+            }
+            "discover.rebuild" => {
+                let c = st.case()?;
+                *c.discover.write() = None;
+                let _ = std::fs::write(crate::discover::root_dir(&c.dir).join("CURRENT"), "");
+                crate::discover::ensure(&c, Some(publisher(st)));
+                json!({"started": true})
+            }
+            "discover.search" => {
+                let c = st.case()?;
+                let ix = discover_index(st, &c)?;
+                let (marks, rev) = st.marks_for(&c)?;
+                ix.search(&p(params)?, &marks, rev)?
+            }
+            "discover.ids" => {
+                let c = st.case()?;
+                let ix = discover_index(st, &c)?;
+                let (marks, rev) = st.marks_for(&c)?;
+                let cap = oi(params, "cap").unwrap_or(200_000).clamp(1, 1_000_000) as usize;
+                json!({"ids": ix.ids(&p(params)?, &marks, rev, cap)?})
+            }
+            "discover.field_stats" => {
+                let c = st.case()?;
+                let ix = discover_index(st, &c)?;
+                let (marks, rev) = st.marks_for(&c)?;
+                ix.field_stats(&p(params)?, s(params, "field")?, &marks, rev, oi(params, "top").unwrap_or(5) as usize)?
+            }
+            "discover.values" => {
+                let c = st.case()?;
+                let ix = discover_index(st, &c)?;
+                let (marks, _) = st.marks_for(&c)?;
+                ix.values(s(params, "field")?, params.get("prefix").and_then(Value::as_str).unwrap_or(""), oi(params, "limit").unwrap_or(12) as usize, &marks, &st.phases())?
+            }
+            "discover.fields" => {
+                let c = st.case()?;
+                discover_index(st, &c)?.fields()
+            }
+            "discover.validate" => {
+                let c = st.case()?;
+                let ix = discover_index(st, &c)?;
+                let (marks, _) = st.marks_for(&c)?;
+                ix.validate(params.get("query").and_then(Value::as_str).unwrap_or(""), params.get("lang").and_then(Value::as_str).unwrap_or("kql"), &marks, oi(params, "tz_offset_min").unwrap_or(0) as i32)
+            }
+            "discover.get" => {
+                let c = st.case()?;
+                let ix = discover_index(st, &c)?;
+                let (marks, _) = st.marks_for(&c)?;
+                ix.get(i(params, "id")? as u64, &marks)?.ok_or_else(|| anyhow!("not_found: detection not found"))?
+            }
+            "discover.get_many" => {
+                let c = st.case()?;
+                let ix = discover_index(st, &c)?;
+                let (marks, _) = st.marks_for(&c)?;
+                let ids: Vec<u64> = params.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+                json!(ix.get_many(&ids, &marks)?)
+            }
+            "discover.surrounding" => {
+                let c = st.case()?;
+                let ix = discover_index(st, &c)?;
+                let (marks, _) = st.marks_for(&c)?;
+                ix.surrounding(i(params, "id")? as u64, oi(params, "before").unwrap_or(5).clamp(0, 500) as usize, oi(params, "after").unwrap_or(5).clamp(0, 500) as usize, params.get("same_host").and_then(Value::as_bool).unwrap_or(false), &marks)?
+            }
+            "discover.export" => {
+                let c = st.case()?;
+                let ix = discover_index(st, &c)?;
+                let (marks, rev) = st.marks_for(&c)?;
+                let req: crate::discover::DiscoverRequest = p(params.get("request").unwrap_or(&Value::Null))?;
+                let format = params.get("format").and_then(Value::as_str).unwrap_or("csv");
+                let cols: Vec<String> = params.get("columns").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                let ext = if format == "csv" { "csv" } else { "jsonl" };
+                let dest = c.dir.join("exports").join(format!("search-{}.{ext}", chrono::Utc::now().format("%Y%m%d-%H%M%S")));
+                let local = params.get("tz").and_then(Value::as_str) == Some("local");
+                ix.export(&req, &marks, rev, format, &cols, &dest, local)?
+            }
+            "inv.list" => {
+                let c = st.case()?;
+                let db = c.db.lock();
+                crate::inv::list(&db)?
+            }
+            "inv.timeline" => {
+                let c = st.case()?;
+                let db = c.db.lock();
+                crate::inv::timeline(&db)?
+            }
+            "inv.mark" | "inv.restore" | "inv.manual_set" | "inv.manual_delete" | "inv.import" | "inv.mark_query" => {
+                let c = st.case()?;
+                let out = match method {
+                    "inv.mark_query" => {
+                        // every detection a search finds (Alerts page groups, "mark all results")
+                        let ix = discover_index(st, &c)?;
+                        let (marks, rev) = st.marks_for(&c)?;
+                        let req: crate::discover::DiscoverRequest = p(params.get("request").unwrap_or(&Value::Null))?;
+                        let ids = ix.ids(&req, &marks, rev, 200_000)?;
+                        let mut pm = params.clone();
+                        pm["ids"] = json!(ids);
+                        if let Some(o) = pm.as_object_mut() {
+                            o.remove("request");
+                        }
+                        let db = c.db.lock();
+                        crate::inv::mark(&db, &pm)?
+                    }
+                    _ => {
+                        let db = c.db.lock();
+                        match method {
+                            "inv.mark" => crate::inv::mark(&db, params)?,
+                            "inv.restore" => crate::inv::restore(&db, params)?,
+                            "inv.manual_set" => crate::inv::manual_set(&db, params)?,
+                            "inv.manual_delete" => crate::inv::manual_delete(&db, i(params, "id")?)?,
+                            _ => crate::inv::import(&db, params.get("data").unwrap_or(&Value::Null))?,
+                        }
+                    }
+                };
+                st.bus.publish(json!({"type": "inv", "rev": out["rev"], "origin": origin(params), "method": method}));
+                out
+            }
+            "inv.export" => {
+                let c = st.case()?;
+                let name = c.manifest.read().name.clone();
+                let db = c.db.lock();
+                crate::inv::export(&db, &name)?
+            }
+            "ui.get" => {
+                let global = crate::uistate::get_global(&st.settings_dir);
+                let case = match st.case.read().clone() {
+                    Some(c) => {
+                        let db = c.db.lock();
+                        Value::Object(crate::uistate::get_case(&db)?)
+                    }
+                    None => Value::Null,
+                };
+                json!({"global": global, "case": case, "defaults": crate::uistate::get_defaults(&st.settings_dir), "phases_default": DEFAULT_PHASES})
+            }
+            "ui.set" => {
+                let scope = params.get("scope").and_then(Value::as_str).unwrap_or("global");
+                let patch = params.get("patch").cloned().unwrap_or(json!({}));
+                match scope {
+                    "case" => {
+                        let c = st.case()?;
+                        let db = c.db.lock();
+                        crate::uistate::patch_case(&db, &patch)?;
+                    }
+                    _ => {
+                        crate::uistate::patch_global(&st.settings_dir, &patch)?;
+                    }
+                }
+                st.bus.publish(json!({"type": "ui", "scope": scope, "patch": patch, "origin": origin(params)}));
+                json!({"ok": true})
+            }
+            "ui.save_default" => {
+                let v = crate::uistate::save_defaults(&st.settings_dir, params)?;
+                st.bus.publish(json!({"type": "ui.defaults", "origin": origin(params)}));
+                v
+            }
+            "case.import" => {
+                // a new case (or the open one) from Hayabusa results files
+                ensure_idle(st)?;
+                let files: Vec<PathBuf> = params.get("files").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(PathBuf::from)).collect()).unwrap_or_default();
+                if files.is_empty() {
+                    bail!("choose at least one Hayabusa results file (.csv, .json or .jsonl)");
+                }
+                for f in &files {
+                    if !f.is_file() {
+                        bail!("not a file: {}", f.display());
+                    }
+                }
+                let c = match params.get("dir").and_then(Value::as_str).filter(|d| !d.is_empty()) {
+                    Some(dir) => {
+                        let dir = PathBuf::from(dir);
+                        let c = if dir.join("case.json").exists() { Case::open(&dir)? } else { Case::create(&dir, params.get("name").and_then(Value::as_str).unwrap_or("Imported Hayabusa results"))? };
+                        let c = Arc::new(c);
+                        *st.case.write() = Some(c.clone());
+                        st.remember(&dir.to_string_lossy());
+                        c
+                    }
+                    None => st.case()?,
+                };
+                {
+                    let mut g = st.progress.lock();
+                    *g = Progress { running: true, phase: "import".into(), message: "Importing Hayabusa results".into(), ..Default::default() };
+                }
+                let st2 = st.clone();
+                std::thread::Builder::new()
+                    .name("import".into())
+                    .spawn(move || {
+                        let r = crate::import::import_files(&c, &files, &st2.progress);
+                        *c.discover.write() = None;
+                        crate::discover::ensure(&c, Some(publisher(&st2)));
+                        st2.bus.publish(json!({"type": "analysis", "ok": r.is_ok(), "import": r.as_ref().ok()}));
+                    })
+                    .ok();
+                st.bus.publish(json!({"type": "case", "dir": st.case.read().as_ref().map(|c| c.dir.to_string_lossy().into_owned())}));
+                json!({"started": true})
+            }
+            "case.import_report" => {
+                let c = st.case()?;
+                let db = c.db.lock();
+                crate::store::get_meta(&db, "import_reports")?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!([]))
+            }
+            "app.quit" => {
+                // close the case first: SQLite folds its journal back into the database file
+                if st.progress.lock().running {
+                    if !params.get("force").and_then(Value::as_bool).unwrap_or(false) {
+                        bail!("busy: an analysis is running. Quit anyway? (the analysis would be lost)");
+                    }
+                }
+                *st.case.write() = None;
+                st.bus.publish(json!({"type": "quit"}));
+                if let Some(q) = st.quit.lock().as_ref() {
+                    q();
+                }
+                json!({"ok": true})
+            }
+            "app.info" => json!({"tool": crate::TOOL_NAME, "version": crate::TOOL_VERSION, "mode": st.mode, "settings_dir": st.settings_dir.to_string_lossy(), "server": st.server_info.read().clone(), "subscribers": st.bus.subscribers()}),
+            _ => return Err(anyhow!("__not_web__")),
+        })
+    })();
+    match r {
+        Err(e) if e.to_string() == "__not_web__" => None,
+        other => Some(other),
+    }
 }

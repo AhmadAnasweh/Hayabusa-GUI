@@ -7,14 +7,19 @@
 pub mod anomaly;
 pub mod api;
 pub mod case;
+pub mod discover;
+pub mod events;
 pub mod drive;
 pub mod export;
 pub mod extract;
 pub mod graph;
 pub mod hayabusa;
+pub mod import;
 pub mod ingest;
+pub mod inv;
 pub mod intel;
 pub mod ioc;
+pub mod kql;
 pub mod links;
 pub mod live;
 pub mod narrative;
@@ -24,6 +29,7 @@ pub mod rules;
 pub mod search;
 pub mod sigma;
 pub mod store;
+pub mod uistate;
 pub mod util;
 pub mod winnet;
 

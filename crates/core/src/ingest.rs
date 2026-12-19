@@ -1100,6 +1100,13 @@ pub fn resolve_uid(c: &rusqlite::Connection, file_id: i64, erid: u64, ts: i64) -
     Ok(util::make_uid(file_id, erid))
 }
 
+pub fn alert_users_pub(af: &serde_json::Value) -> Vec<String> {
+    alert_users(af)
+}
+pub fn alert_ips_pub(af: &serde_json::Value) -> Vec<String> {
+    alert_ips(af)
+}
+
 fn alert_users(af: &serde_json::Value) -> Vec<String> {
     let mut v = Vec::new();
     for (uk, dk) in [("TargetUserName", "TargetDomainName"), ("SubjectUserName", "SubjectDomainName"), ("User", ""), ("AccountName", "")] {
