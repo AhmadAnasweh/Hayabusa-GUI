@@ -45,3 +45,6 @@ desktop.ini
 
 # Python caches of the test helpers
 __pycache__/
+
+# Session handover notes: name client cases and local machine details, never committed
+/handover/

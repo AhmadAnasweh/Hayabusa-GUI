@@ -1,5 +1,7 @@
-# build.ps1 - produce dist\Hayabusa-GUI.exe (single executable with embedded, hash-pinned Hayabusa),
-# dist\soc-server.exe and dist\rules (community Sigma packs + the analyst's custom rule folder).
+# build.ps1 - produce dist\Hayabusa-GUI.exe (the launcher: local web server with the web UI and the hash-pinned
+# Hayabusa compiled in; double-click opens the UI in the default browser), dist\soc-server.exe (the same server as a
+# command line tool for scripts and tests) and dist\rules (community Sigma packs + the analyst's custom rule folder).
+# The web UI is built first: the launcher embeds frontend\dist.
 # Usage: powershell -ExecutionPolicy Bypass -File scripts\build.ps1 [-SkipFrontend]
 param([switch]$SkipFrontend)
 $ErrorActionPreference = 'Stop'
@@ -48,16 +50,16 @@ if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 
 # 5. dist\ (a running exe would lock the file). Only this script's own outputs are replaced:
 #    anything else in dist\ (cases, notes, the analyst's rules\custom) is left alone.
-Get-Process 1, Hayabusa-GUI, soc-app, soc-server -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process Hayabusa-GUI, soc-app, soc-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$Root\*" } | Stop-Process -Force
 $dist = Join-Path $Root 'dist'
 New-Item -ItemType Directory -Force (Join-Path $dist 'licenses') | Out-Null
-foreach ($old in '1.exe', 'Hayabusa-GUI.exe', 'soc-server.exe', 'SHA256SUMS.txt') { $f = Join-Path $dist $old; if (Test-Path $f) { Remove-Item $f -Force } }
+foreach ($old in 'Hayabusa-GUI.exe', 'soc-server.exe', 'SHA256SUMS.txt') { $f = Join-Path $dist $old; if (Test-Path $f) { Remove-Item $f -Force } }
 Copy-Item (Join-Path $Root 'target\release\soc-app.exe') (Join-Path $dist 'Hayabusa-GUI.exe')
 Copy-Item (Join-Path $Root 'target\release\soc-server.exe') (Join-Path $dist 'soc-server.exe')
-# GNU-toolchain builds load WebView2 through WebView2Loader.dll (MSVC builds link it statically): ship it
-$wv = Join-Path $Root 'target\release\WebView2Loader.dll'
-if (Test-Path $wv) { Copy-Item $wv (Join-Path $dist 'WebView2Loader.dll') -Force }
+# the browser is the UI now: no WebView2 runtime or loader DLL
+$oldWv = Join-Path $dist 'WebView2Loader.dll'; if (Test-Path $oldWv) { Remove-Item $oldWv -Force }
 Copy-Item (Join-Path $Root 'LICENSE') (Join-Path $dist 'licenses\soc-tool-LICENSE-AGPL-3.0.txt') -Force
+Copy-Item (Join-Path $Root 'README.md') (Join-Path $dist 'README.md') -Force
 Copy-Item (Join-Path $Root 'vendor\hayabusa\licenses\*') (Join-Path $dist 'licenses') -Force
 Copy-Item (Join-Path $Root 'crates\core\assets\sigma-mapping\LICENSE') (Join-Path $dist 'licenses\sigma-to-hayabusa-converter-GPL-3.0.txt') -Force
 # rule packs (replaced) and the custom rule folder (created once, never overwritten)
@@ -69,7 +71,7 @@ $readme = Join-Path $rd 'custom\README.txt'
 if (-not (Test-Path $readme)) {
     "Put your own Sigma rules (.yml / .yaml) in this folder. Hayabusa GUI offers them before every analysis.`r`nGeneric Sigma rules (logsource category/service) are converted for Sysmon and built-in Windows logs automatically." | Out-File -Encoding utf8 $readme
 }
-foreach ($d in 'user-guide.md','developer-guide.md','architecture.md','known-limitations.md') {
+foreach ($d in 'user-guide.md','developer-guide.md','architecture.md','known-limitations.md','security.md') {
     $p = Join-Path $Root "docs\$d"; if (Test-Path $p) { Copy-Item $p $dist -Force }
 }
 $h = (Get-FileHash -Algorithm SHA256 (Join-Path $dist 'Hayabusa-GUI.exe')).Hash

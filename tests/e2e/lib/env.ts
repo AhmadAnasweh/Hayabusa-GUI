@@ -1,0 +1,107 @@
+// Paths and process helpers shared by the global setup, fixtures and specs.
+import { spawn, execFileSync } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
+
+export const ROOT = path.resolve(__dirname, '..', '..', '..');
+export const WORK = path.join(ROOT, 'work');
+export const RUN = path.join(WORK, 'e2e-run');
+export const HOME = path.join(WORK, 'e2e-home');
+export const CASES = path.join(WORK, 'e2e-cases');
+export const GOLDEN = path.join(WORK, 'e2e-golden');
+export const DATA = path.join(WORK, 'e2e-data');
+export const SHOTS = path.join(ROOT, 'reports', 'screenshots');
+export const PRIVATE_SHOTS = path.join(SHOTS, 'private');
+export const TMP = path.join(WORK, 'tmp');
+
+/** The launcher under test: the release build in dist\ (falls back to target\release). */
+export function launcherExe(): string {
+  for (const p of [path.join(ROOT, 'dist', 'Hayabusa-GUI.exe'), path.join(ROOT, 'target', 'release', 'soc-app.exe')]) if (fs.existsSync(p)) return p;
+  throw new Error('No launcher build: run scripts\\build.ps1 first');
+}
+export function serverExe(): string {
+  for (const p of [path.join(ROOT, 'dist', 'soc-server.exe'), path.join(ROOT, 'target', 'release', 'soc-server.exe')]) if (fs.existsSync(p)) return p;
+  throw new Error('No soc-server build: run scripts\\build.ps1 first');
+}
+
+/** Environment of every process started by the tests: settings, temp files and Hayabusa extraction stay in work\. */
+export function appEnv(home = HOME): NodeJS.ProcessEnv {
+  fs.mkdirSync(TMP, { recursive: true });
+  return { ...process.env, HAYABUSA_GUI_HOME: home, TMP, TEMP: TMP, HAYABUSA_GUI_BROWSER: '' };
+}
+
+export function sleep(ms: number) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function waitFile(f: string, ms: number): Promise<string> {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (fs.existsSync(f)) {
+      const s = fs.readFileSync(f, 'utf8');
+      if (s.includes('\n')) return s;
+    }
+    await sleep(150);
+  }
+  throw new Error(`timed out waiting for ${f}`);
+}
+
+/**
+ * Start the launcher (no browser, no tray). Returns the sign-in URL and the port. With an instance already running
+ * in the same home, this is a second start: it hands over and returns a fresh URL of the running instance.
+ */
+export async function startLauncher(opts: { home?: string; caseDir?: string; extra?: string[]; tag?: string } = {}): Promise<{ url: string; port: number; pid?: number }> {
+  fs.mkdirSync(RUN, { recursive: true });
+  const urlFile = path.join(RUN, `url-${opts.tag ?? 'main'}-${Date.now()}-${Math.floor(Math.random() * 1e6)}.txt`);
+  const args = ['--no-browser', '--no-tray', '--idle-exit-min', '0', '--url-file', urlFile, ...(opts.caseDir ? ['--case', opts.caseDir] : []), ...(opts.extra ?? [])];
+  const p = spawn(launcherExe(), args, { env: appEnv(opts.home), detached: true, stdio: 'ignore', windowsHide: true });
+  p.unref();
+  const s = await waitFile(urlFile, 90_000);
+  fs.rmSync(urlFile, { force: true });
+  const [url, port] = s.split('\n').map((x) => x.trim());
+  return { url, port: Number(port), pid: p.pid };
+}
+
+/** A fresh one-time sign-in URL for the running instance of `home` (second start = hand-over). */
+export async function freshUrl(home = HOME): Promise<string> {
+  return (await startLauncher({ home, tag: 'handover' })).url;
+}
+
+/** Ask the instance of `home` to quit (control endpoint, like the tray icon's Quit). */
+export async function quitInstance(home = HOME) {
+  const f = path.join(home, 'data', 'instance.json');
+  if (!fs.existsSync(f)) return;
+  const inst = JSON.parse(fs.readFileSync(f, 'utf8'));
+  try {
+    await fetch(`http://127.0.0.1:${inst.port}/__control/quit`, { method: 'POST', headers: { 'x-hg-control': inst.control } });
+  } catch {
+    /* already gone */
+  }
+  const t0 = Date.now();
+  while (Date.now() - t0 < 20_000 && isRunning(inst.pid)) await sleep(200);
+}
+
+export function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function instance(home = HOME): { pid: number; port: number; control: string } | null {
+  const f = path.join(home, 'data', 'instance.json');
+  return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null;
+}
+
+/** Copy a folder (robocopy: fast, keeps everything). */
+export function copyDir(from: string, to: string) {
+  fs.mkdirSync(to, { recursive: true });
+  try {
+    execFileSync('robocopy', [from, to, '/E', '/MT:16', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'], { stdio: 'ignore' });
+  } catch (e: any) {
+    // robocopy exit codes below 8 mean success
+    if (typeof e?.status === 'number' && e.status >= 8) throw e;
+  }
+}
