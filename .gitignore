@@ -4,12 +4,34 @@
 /frontend/node_modules/
 /frontend/dist/
 /frontend/test-results/
+/tests/e2e/node_modules/
+/tests/e2e/test-results/
+/tests/e2e/playwright-report/
+
+# Project-local build toolchain (copied, never committed)
+/toolchain/
 
 # Hayabusa 4.4.0 and the pinned rules: downloaded and hash-checked by scripts\fetch-hayabusa.ps1
 /vendor/
 
-# Local working data: datasets, cases, Hayabusa test runs, screenshots, logs
+# Local working data: datasets, cases, Hayabusa test runs, logs, temp files, app settings of dev runs
 /work/
+
+# Test data: copies of real cases ("Recent Files") may hold client data and NEVER go into the repository.
+# Downloaded samples and rule sets are re-fetched with scripts\fetch-testdata.ps1 (pinned in testdata\README.md).
+/testdata/*
+!/testdata/README.md
+/rules/downloaded/
+
+# Screenshots taken from client data stay local; only screenshots of public sample data are committed
+/reports/screenshots/private/
+/reports/perf/*.raw.json
+
+# The previous release, kept beside the repository until it is deleted
+/_old-version-*/
+/Hayabusa-GUI.exe
+/WebView2Loader.dll
+/Hayabusa-GUI-*.zip
 
 # Evidence and case folders never go into the repository, wherever they are created
 *.evtx
