@@ -2,7 +2,7 @@
   // Time window of the network topology. An activity strip (connections per hour; wheel to zoom down to
   // single hours) to drag a window on, snapped to whole hours, and From / To fields to type exact times.
   // Times are shown and typed in the display zone (UTC / local); the window itself is UTC microseconds.
-  import { app } from '../lib/state.svelte';
+  import { app, prefs } from '../lib/state.svelte';
   import { fmtTs, fmtNum, parseTs } from '../lib/format';
 
   type Hour = [number, number, number, number]; // hour start (UTC µs), connections, successful, failed
@@ -29,7 +29,7 @@
   // bin sizes in hours; the strip uses the smallest that leaves every bin at least 4 px wide
   const UNITS = [1, 2, 3, 6, 12, 24, 48, 168, 720, 2160, 8760];
 
-  const offMs = (ms: number) => (app.tz === 'utc' ? 0 : -new Date(ms).getTimezoneOffset() * 60_000);
+  const offMs = (ms: number) => (prefs.tz === 'utc' ? 0 : -new Date(ms).getTimezoneOffset() * 60_000);
   /** Start of the `unitH`-hour block (days for 24 h and more) that holds `us`, in the display zone. */
   function floorTo(us: number, unitH: number): number {
     const ms = Math.floor(us / 1000);
@@ -85,7 +85,7 @@
     return [...m.values()].sort((a, b) => a.t - b.t);
   });
 
-  const dark = $derived(app.theme === 'dark');
+  const dark = $derived(prefs.theme === 'dark');
   const OK_C = $derived(dark ? '#3987e5' : '#1565c0');
   const FAIL_C = '#e34948';
 
@@ -131,7 +131,7 @@
     let t = floorTo(dom[0], step);
     if (t < dom[0]) t += step * H;
     for (let i = 0; t <= dom[1] && i < 60; i++, t = floorTo(t + step * H + H / 2, step)) {
-      const s = fmtTs(t, app.tz, false); // YYYY-MM-DD HH:MM:SS …
+      const s = fmtTs(t, prefs.tz, false); // YYYY-MM-DD HH:MM:SS …
       const midnight = s.slice(11, 16) === '00:00';
       // hour ticks: the date at midnight and on the first tick, so the day is always on screen
       const label = step >= 720 ? s.slice(0, 7) : step >= 24 ? s.slice(0, 10) : midnight ? s.slice(5, 10) : i === 0 ? s.slice(5, 16) : s.slice(11, 16);
@@ -230,8 +230,8 @@
   }
 
   // ---------- typed times
-  const show = (us: number) => fmtTs(us, app.tz, false).slice(0, 16);
-  const zone = $derived(app.tz === 'utc' ? 'UTC' : `local, UTC${fmtTs(Date.now() * 1000, 'local', false).slice(-6)}`);
+  const show = (us: number) => fmtTs(us, prefs.tz, false).slice(0, 16);
+  const zone = $derived(prefs.tz === 'utc' ? 'UTC' : `local, UTC${fmtTs(Date.now() * 1000, 'local', false).slice(-6)}`);
   let fromText = $state('');
   let toText = $state('');
   let fromBad = $state(false);
@@ -247,7 +247,7 @@
   function commit(which: 'from' | 'to') {
     const text = which === 'from' ? fromText : toText;
     if (text === show(which === 'from' ? from ?? caseLo : to ?? caseHi)) return;
-    const v = parseTs(text, app.tz);
+    const v = parseTs(text, prefs.tz);
     const a = which === 'from' ? v : from ?? caseLo;
     const b = which === 'to' ? v : to ?? caseHi;
     const bad = v === null || a === null || b === null || b <= a;

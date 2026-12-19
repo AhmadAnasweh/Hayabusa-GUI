@@ -1,16 +1,16 @@
 <script lang="ts">
-  import { app } from '../lib/state.svelte';
+  import { app, prefs } from '../lib/state.svelte';
   let step = $state(0);
   const steps = [
-    { t: 'Welcome', b: 'This tool runs Hayabusa over Windows event logs and helps you investigate what it found. Hayabusa is the only detection engine: every alert you see is a Hayabusa detection with its Sigma rule, matched fields and ATT&CK mapping. Original EVTX files are only ever read, never changed.' },
-    { t: '1 · Create a case', b: 'On the Case page, choose a folder for the case (it holds the index, Hayabusa output and your notes). Reopen it any time without re-parsing.' },
-    { t: '2 · Add evidence', b: 'Pick a folder (subfolders are searched for .evtx files), pick files, drag them onto the window, or collect this machine\'s logs (needs administrator). Then press Start analysis. Progress is shown live; the UI stays usable.' },
-    { t: '3 · Find the attack', b: 'Timeline: detections per host, coloured by severity. Shift+drag selects a time range. Network graph: hosts, IPs, users, sessions and processes. Dashed purple lines are analyst-view links, relationships this tool inferred, never detections. Process tree: parent/child chains with full command lines.' },
-    { t: '4 · Drill down', b: 'Click any alert, edge or marker to open the raw events behind it in Search. Search works like Kibana: EventID:4624 AND IpAddress:10.0.0.5. Alerts come first; raw events are one tab away.' },
-    { t: '5 · Summarise and report', b: 'Attack summary turns the selected range into dated sentences built from event fields. Each sentence links to its source records. Tag items as suspicious, benign or needs review, then export HTML, PDF, DOCX, CSV/JSON, IOC lists or Sigma rules. Every export records the Hayabusa version, rules and input hashes.' },
+    { t: 'Welcome', b: 'Hayabusa GUI runs in your browser, served by a small local server on this computer only (127.0.0.1). Hayabusa is the only detection engine: every alert is a Hayabusa detection with its Sigma rule, matched fields and ATT&CK mapping. Evidence files are only ever read, never changed.' },
+    { t: '1 · Open a case', b: 'On Cases, create a case from EVTX folders (Hayabusa runs on them), import Hayabusa CSV / JSON results you already have, or reopen a recent case. Your last case reopens by itself next time.' },
+    { t: '2 · One time range for every page', b: 'The time range in the header applies everywhere: drag across the Detection timeline or the Search histogram, use the presets (last 1 h / 24 h / 7 d, all) or type a start and end.' },
+    { t: '3 · Search like Kibana', b: 'Search is a Discover over every detection: KQL (Level:crit, EventID:4624 and LogonType:10, MitreTactics:*Lateral*) or Lucene, autocomplete of fields and values, filter pills, a histogram, expandable rows and CSV / JSON export.' },
+    { t: '4 · Mark what matters', b: 'Right-click any detection on any page: mark its attack phase (suggested from MitreTactics, applied only when you click), a verdict, a note, or add it to the timeline. Ctrl+Z undoes it.' },
+    { t: '5 · Build the timeline', b: 'Hayabusa Timeline shows the alerts on the left and the timeline graphic of what you marked on the right. It re-orders itself as you mark earlier or later events. Copy it as an image straight into Word, save PNG / SVG, or redact hostnames, IPs and users first.' },
   ];
   function done() {
-    localStorage.setItem('soc.onboarded', '1');
+    prefs.onboarded = true;
     app.onboarding = false;
   }
 </script>

@@ -1,12 +1,34 @@
-// Severity palette: single source for every view (the export reports use the same hex values).
-export const SEV: Record<number, { name: string; short: string; color: string; text: string }> = {
-  5: { name: 'critical', short: 'crit', color: '#d6336c', text: '#ffffff' },
-  4: { name: 'high', short: 'high', color: '#f76707', text: '#ffffff' },
-  3: { name: 'medium', short: 'med', color: '#e6a700', text: '#1a1a1a' },
+// Severity palette: single source for every view (exports use the light values). Validated with the dataviz
+// validator for both themes (adjacent pairs low..critical; informational is a neutral context gray).
+type SevEntry = { name: string; short: string; color: string; text: string };
+const SEV_LIGHT: Record<number, SevEntry> = {
+  5: { name: 'critical', short: 'crit', color: '#d42a6a', text: '#ffffff' },
+  4: { name: 'high', short: 'high', color: '#f0621a', text: '#ffffff' },
+  3: { name: 'medium', short: 'med', color: '#d6a600', text: '#111111' },
   2: { name: 'low', short: 'low', color: '#3b82f6', text: '#ffffff' },
   1: { name: 'informational', short: 'info', color: '#8b95a7', text: '#ffffff' },
   0: { name: 'none', short: '-', color: '#5f6b7d', text: '#ffffff' },
 };
+const SEV_DARK: Record<number, SevEntry> = {
+  5: { name: 'critical', short: 'crit', color: '#cf47a8', text: '#ffffff' },
+  4: { name: 'high', short: 'high', color: '#ea4a2a', text: '#ffffff' },
+  3: { name: 'medium', short: 'med', color: '#c9a400', text: '#111111' },
+  2: { name: 'low', short: 'low', color: '#338ced', text: '#ffffff' },
+  1: { name: 'informational', short: 'info', color: '#8b95a7', text: '#111111' },
+  0: { name: 'none', short: '-', color: '#5f6b7d', text: '#ffffff' },
+};
+/** The palette of the current theme (kept in step by setTheme). */
+export const SEV: Record<number, SevEntry> = { ...SEV_DARK };
+let sevTheme: 'dark' | 'light' = 'dark';
+export function setSevTheme(t: 'dark' | 'light') {
+  sevTheme = t;
+  Object.assign(SEV, t === 'dark' ? SEV_DARK : SEV_LIGHT);
+}
+export function sevFor(n: number | null | undefined, theme: 'dark' | 'light'): SevEntry {
+  const p = theme === 'dark' ? SEV_DARK : SEV_LIGHT;
+  return p[Math.max(0, Math.min(5, Number(n ?? 0)))] ?? p[0];
+}
+export const currentSevTheme = () => sevTheme;
 export const LINK_COLOR = '#9b7bff';
 export const OBSERVED_COLOR = '#7d8899';
 
@@ -200,3 +222,89 @@ export function filterText(f: { field: string; op: string; value: string; values
     default: return `${f.field} ${f.negate ? 'is not' : 'is'} ${v(f.value)}`;
   }
 }
+
+
+// ---------- attack phases (marking) ----------
+
+export interface Phase {
+  name: string;
+  /** colour on light surfaces */
+  color: string;
+  /** colour on dark surfaces (defaults to `color`) */
+  dark?: string;
+  custom?: boolean;
+}
+
+/** Default phases in kill-chain order. Colours validated (dataviz validator, adjacent pairs, both themes):
+ * Initial Access is red as requested; every entry also shows its phase name, so colour is never alone. */
+export const DEFAULT_PHASES: Phase[] = [
+  { name: 'Initial Access', color: '#ec4647', dark: '#eb6263' },
+  { name: 'Execution', color: '#257de0', dark: '#338ced' },
+  { name: 'Persistence', color: '#f47230', dark: '#e76624' },
+  { name: 'Privilege Escalation', color: '#00b894', dark: '#00a888' },
+  { name: 'Defense Evasion', color: '#f2a600', dark: '#d28e05' },
+  { name: 'Credential Access', color: '#ee7fac', dark: '#e24d8b' },
+  { name: 'Discovery', color: '#008a17', dark: '#0aac23' },
+  { name: 'Lateral Movement', color: '#6a4ce2', dark: '#9887ef' },
+  { name: 'Collection', color: '#d08a00', dark: '#c98a10' },
+  { name: 'C2', color: '#0a8f9e', dark: '#119fae' },
+  { name: 'Exfiltration', color: '#a83cc9', dark: '#b56ee6' },
+  { name: 'Impact', color: '#5d8f00', dark: '#74ad12' },
+  { name: 'Post-Exploitation', color: '#2f6fd6', dark: '#5b8ff0' },
+];
+export const NO_PHASE_COLOR = { light: '#7d8899', dark: '#8b95a7' };
+
+/** Hayabusa tactic abbreviation (or ATT&CK name) -> suggested phase. A suggestion only: never applied without a click. */
+const TACTIC_PHASE: Record<string, string> = {
+  initaccess: 'Initial Access', 'initial access': 'Initial Access',
+  exec: 'Execution', execution: 'Execution',
+  persis: 'Persistence', persistence: 'Persistence',
+  privesc: 'Privilege Escalation', 'privilege escalation': 'Privilege Escalation',
+  evas: 'Defense Evasion', stealth: 'Defense Evasion', defimpair: 'Defense Evasion', 'defense evasion': 'Defense Evasion',
+  credaccess: 'Credential Access', 'credential access': 'Credential Access',
+  disc: 'Discovery', discovery: 'Discovery',
+  latmov: 'Lateral Movement', 'lateral movement': 'Lateral Movement',
+  collect: 'Collection', collection: 'Collection',
+  c2: 'C2', 'command and control': 'C2', commandandcontrol: 'C2',
+  exfil: 'Exfiltration', exfiltration: 'Exfiltration',
+  impact: 'Impact',
+};
+/** Phases suggested by a detection's MitreTactics, in kill-chain order, without duplicates. */
+export function suggestPhases(tactics: unknown, phases: Phase[]): string[] {
+  const list = parseJsonArr(tactics);
+  const names = new Set<string>();
+  for (const t of list) {
+    const p = TACTIC_PHASE[String(t).toLowerCase()];
+    if (p) names.add(p);
+  }
+  const order = phases.map((p) => p.name);
+  return [...names].sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
+}
+
+export function phaseColor(name: string | null | undefined, phases: Phase[], theme: 'dark' | 'light'): string {
+  const p = phases.find((x) => x.name === name);
+  if (!p) return theme === 'dark' ? NO_PHASE_COLOR.dark : NO_PHASE_COLOR.light;
+  return theme === 'dark' ? p.dark ?? p.color : p.color;
+}
+
+/** Text colour with enough contrast on a fill (white, or near-black on light fills such as yellow). */
+export function inkOn(hex: string): string {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return '#ffffff';
+  const n = parseInt(m[1], 16);
+  const lin = (c: number) => { const v = c / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  const L = 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+  // contrast with white vs with near-black (#111111, L ~ 0.0056)
+  return (1.05) / (L + 0.05) >= (L + 0.05) / 0.0556 ? '#ffffff' : '#111111';
+}
+
+export const VERDICTS: { id: string; label: string; icon: string; cls: string }[] = [
+  { id: 'malicious', label: 'Malicious', icon: '✖', cls: 'v-mal' },
+  { id: 'suspicious', label: 'Suspicious', icon: '!', cls: 'v-sus' },
+  { id: 'benign', label: 'Benign', icon: '✓', cls: 'v-ben' },
+  { id: 'false positive', label: 'False positive', icon: '○', cls: 'v-fp' },
+];
+export const verdictOf = (id: string | null | undefined) => VERDICTS.find((v) => v.id === id);
+
+/** Minutes east of UTC of the display zone (for typed dates without a zone). */
+export const tzOffsetMin = (tz: Tz) => (tz === 'utc' ? 0 : -new Date().getTimezoneOffset());

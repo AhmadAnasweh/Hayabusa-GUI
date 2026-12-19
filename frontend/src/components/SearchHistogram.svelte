@@ -1,7 +1,7 @@
 <script lang="ts">
   // When the hits of a search happened: one bar per time bin. Drag across bars to search only that period,
   // click one bar for its bin. Like the histogram above Kibana's Discover.
-  import { app } from '../lib/state.svelte';
+  import { app, prefs } from '../lib/state.svelte';
   import { fmtTs, fmtNum, fmtDur } from '../lib/format';
 
   interface Props {
@@ -41,7 +41,7 @@
     if (data?.bins.length) {
       const tt = t(px);
       const bin = data.bins.find(([k]) => tt >= k && tt < k + data.width);
-      tip = { x: e.clientX + 12, y: e.clientY + 12, text: `${fmtTs(bin ? bin[0] : tt, app.tz, false)} · ${fmtNum(bin ? bin[1] : 0)} hit(s)${drag ? '' : ' · drag to choose a period'}` };
+      tip = { x: e.clientX + 12, y: e.clientY + 12, text: `${fmtTs(bin ? bin[0] : tt, prefs.tz, false)} · ${fmtNum(bin ? bin[1] : 0)} hit(s)${drag ? '' : ' · drag to choose a period'}` };
     }
   }
   function up() {
@@ -69,8 +69,8 @@
       {/each}
       {#if drag}<rect x={Math.min(drag.a, drag.b)} y="0" width={Math.abs(drag.b - drag.a)} height={H} class="sel" />{/if}
       <line x1="0" x2={W} y1={H + 0.5} y2={H + 0.5} class="axis" />
-      <text x="2" y={H + 13} class="lbl">{fmtTs(data.lo, app.tz, false)}</text>
-      <text x={W - 2} y={H + 13} class="lbl" text-anchor="end">{fmtTs(data.hi, app.tz, false)}</text>
+      <text x="2" y={H + 13} class="lbl">{fmtTs(data.lo, prefs.tz, false)}</text>
+      <text x={W - 2} y={H + 13} class="lbl" text-anchor="end">{fmtTs(data.hi, prefs.tz, false)}</text>
       <text x={W / 2} y={H + 13} class="lbl" text-anchor="middle">one bar = {fmtDur(data.width)} · height ∝ √hits · drag to choose a period</text>
     </svg>
   {:else if !loading}

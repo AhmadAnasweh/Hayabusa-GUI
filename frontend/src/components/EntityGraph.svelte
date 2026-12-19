@@ -3,7 +3,7 @@
   import cytoscape from 'cytoscape';
   import fcose from 'cytoscape-fcose';
   import { call } from '../lib/api';
-  import { app, drill, openDetail, toast } from '../lib/state.svelte';
+  import { app, drill, openDetail, toast, prefs, shared } from '../lib/state.svelte';
   import { SEV, LINK_COLOR, OBSERVED_COLOR, fmtTs, sev } from '../lib/format';
 
   try { cytoscape.use(fcose); } catch { /* already registered */ }
@@ -56,7 +56,7 @@
     try {
       const d: any = await call('graph', {
         kinds, include_observed: observed, include_links: links, hide_system: hideSystem, min_level: minLevel, max_edges: maxEdges,
-        from_ts: useRange ? app.range.from : null, to_ts: useRange ? app.range.to : null,
+        from_ts: useRange ? shared.range.from : null, to_ts: useRange ? shared.range.to : null,
       });
       const shape = (k: string) => KINDS.find((x) => x.id === k)?.shape ?? 'ellipse';
       const els: any[] = [];
@@ -93,19 +93,19 @@
         : `<b>${esc(d.kind)}</b> · ${d.style === 'detection' ? `Hayabusa detection (${sev(d.level).name})` : 'observed event, no detection'}<br>${esc(d.label)}`;
       tip = {
         x: ev.originalEvent.clientX + 14, y: ev.originalEvent.clientY + 10,
-        html: `${head}<br>${d.count} event(s) · ${fmtTs(d.first_ts, app.tz, false)} → ${fmtTs(d.last_ts, app.tz, false)}${d.users ? `<br>user: ${esc(d.users)}` : ''}${d.ips ? `<br>IP: ${esc(d.ips)}` : ''}${d.event_ids ? `<br>event IDs: ${esc(d.event_ids)}` : ''}<br><i>click: open the events behind it</i>`,
+        html: `${head}<br>${d.count} event(s) · ${fmtTs(d.first_ts, prefs.tz, false)} → ${fmtTs(d.last_ts, prefs.tz, false)}${d.users ? `<br>user: ${esc(d.users)}` : ''}${d.ips ? `<br>IP: ${esc(d.ips)}` : ''}${d.event_ids ? `<br>event IDs: ${esc(d.event_ids)}` : ''}<br><i>click: open the events behind it</i>`,
       };
     });
     cy.on('mouseover', 'node', (ev) => {
       const d = ev.target.data();
-      tip = { x: ev.originalEvent.clientX + 14, y: ev.originalEvent.clientY + 10, html: `<b>${esc(d.kind)}</b>: ${esc(d.label)}<br>${d.count} event(s)${d.level ? ` · highest detection ${sev(d.level).name}` : ''}<br>${fmtTs(d.first, app.tz, false)} → ${fmtTs(d.last, app.tz, false)}<br><i>click: details · drag: move</i>` };
+      tip = { x: ev.originalEvent.clientX + 14, y: ev.originalEvent.clientY + 10, html: `<b>${esc(d.kind)}</b>: ${esc(d.label)}<br>${d.count} event(s)${d.level ? ` · highest detection ${sev(d.level).name}` : ''}<br>${fmtTs(d.first, prefs.tz, false)} → ${fmtTs(d.last, prefs.tz, false)}<br><i>click: details · drag: move</i>` };
     });
     cy.on('mouseout', () => (tip = null));
     cy.on('tap', 'edge', async (ev) => {
       const d = ev.target.data();
       if (d.style === 'analyst') return openDetail({ type: 'link', ids: d.link_ids });
       try {
-        const uids: number[] = await call('graph.edge_events', { src: Number(d.source.slice(1)), dst: Number(d.target.slice(1)), kind: d.kind, style: d.style, from_ts: useRange ? app.range.from : null, to_ts: useRange ? app.range.to : null });
+        const uids: number[] = await call('graph.edge_events', { src: Number(d.source.slice(1)), dst: Number(d.target.slice(1)), kind: d.kind, style: d.style, from_ts: useRange ? shared.range.from : null, to_ts: useRange ? shared.range.to : null });
         drill({ label: `Edge: ${d.label} (${uids.length} events)`, tab: d.style === 'detection' ? 'alerts' : 'events', uids });
       } catch (e) {
         toast(String(e), 'error');
@@ -145,11 +145,11 @@
   }
   $effect(() => {
     void kinds; void observed; void links; void hideSystem; void minLevel; void useRange; void maxEdges; void app.dataVersion;
-    if (useRange) { void app.range.from; void app.range.to; }
+    if (useRange) { void shared.range.from; void shared.range.to; }
     load();
   });
   $effect(() => {
-    void app.theme;
+    void prefs.theme;
     cy?.style(style());
   });
   onMount(() => () => cy?.destroy());

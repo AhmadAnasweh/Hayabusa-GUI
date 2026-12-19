@@ -3,8 +3,9 @@
   // file, and which rule caught it. Sources: the analyst's own Sigma rules, community packs, IOC lists,
   // built-in baseline anomalies and Hayabusa's high/critical detections.
   import { call } from '../lib/api';
-  import { app, openDetail, toast, load as loadData, peek, go } from '../lib/state.svelte';
-  import { SEV, fmtTs, fmtNum, sev, sourceLabel, parseJsonArr } from '../lib/format';
+  import { app, openDetail, toast, load as loadData, peek, go, prefs, shared, inv } from '../lib/state.svelte';
+  import { SEV, fmtTs, fmtNum, sev, sourceLabel, parseJsonArr, phaseColor } from '../lib/format';
+  import { alertMenu, groupMenu } from '../lib/marking';
   import Sev from '../components/Sev.svelte';
 
   interface Props {
@@ -35,7 +36,7 @@
   let seq = 0;
   async function load() {
     const my = ++seq;
-    const params = { sources, min_level: minLevel, host: host || hostF, hayabusa_min_level: hbMin, from_ts: app.range.from, to_ts: app.range.to };
+    const params = { sources, min_level: minLevel, host: host || hostF, hayabusa_min_level: hbMin, from_ts: shared.range.from, to_ts: shared.range.to };
     err = '';
     const hit = peek('alerts.feed', params);
     if (hit) {
@@ -55,7 +56,7 @@
     }
   }
   $effect(() => {
-    void sources.join(','); void minLevel; void hbMin; void hostF; void host; void app.dataVersion; void app.range.from; void app.range.to;
+    void sources.join(','); void minLevel; void hbMin; void hostF; void host; void app.dataVersion; void shared.range.from; void shared.range.to;
     load();
   });
 
@@ -134,7 +135,7 @@
   {#if !embedded}
     <div class="row">
       <h2 class="grow">Alerts</h2>
-      <span class="mut small">{loading ? 'loading…' : `${groups.length} alert group(s)`}{app.range.from !== null ? ' · limited to the selected time range' : ''}</span>
+      <span class="mut small">{loading ? 'loading…' : `${groups.length} alert group(s)`}{shared.range.from !== null ? ' · limited to the selected time range' : ''}</span>
     </div>
     <p class="mut small" style="margin:0">One card per rule and host. Your own Sigma rules, community packs, IOC lists and baseline anomalies are always listed; Hayabusa's built-in rules only at high/critical (all of them are on the Hayabusa timeline).</p>
   {/if}
@@ -176,7 +177,7 @@
   <div class="feed" class:scrolling={!embedded}>
     {#each groups.slice(0, shown) as g (key(g))}
       {@const k = key(g)}
-      <article class="alert" class:triaged={!!g.triage && g.triage !== 'escalated'} style="--sevc:{sev(g.level).color}">
+      <article class="alert" class:triaged={!!g.triage && g.triage !== 'escalated'} style="--sevc:{sev(g.level).color}" oncontextmenu={(e) => { if (g.kind !== 'anomaly') groupMenu(e, g); }}>
         <div class="head">
           <Sev level={g.level} />
           <b class="title">{g.rule_title}</b>
@@ -187,8 +188,8 @@
         </div>
         <div class="meta small">
           <span>on <button class="linkish" onclick={(e) => { if (g.host) go('devices', { device: g.host }, { newTab: e.ctrlKey, title: `Device: ${g.host}` }); }} title="Open the device page">{g.host ?? 'case-wide'}</button></span>
-          <span>first {fmtTs(g.first_ts, app.tz, false)}</span>
-          <span>last {fmtTs(g.last_ts, app.tz, false)} <span class="mut">({ago(g.last_ts)})</span></span>
+          <span>first {fmtTs(g.first_ts, prefs.tz, false)}</span>
+          <span>last {fmtTs(g.last_ts, prefs.tz, false)} <span class="mut">({ago(g.last_ts)})</span></span>
           {#if g.channel}<span class="mut">{g.channel} {g.event_id ?? ''}</span>{/if}
         </div>
         {#if files(g).length}
@@ -200,6 +201,7 @@
         <div class="row small actions">
           <button class="btn small" onclick={() => toggle(g)}>{open[k] ? 'Hide' : 'Show'} {g.kind === 'anomaly' ? 'findings' : 'events'}</button>
           <button class="btn small" onclick={() => (g.kind === 'anomaly' ? openDetail({ type: 'anomaly', id: g.sample_id }) : openDetail({ type: 'alert', id: g.sample_id }))}>Open first</button>
+          {#if g.kind !== 'anomaly'}<button class="btn small primary" onclick={(e) => groupMenu(e, g)} title="Mark every detection of this group: phase, verdict, timeline (or right-click the card)">Mark all {fmtNum(g.n)}…</button>{/if}
           <span class="sep"></span>
           <button class="btn small ghost" onclick={() => triage(g, 'acknowledged')} title="Reviewed, nothing to do">Acknowledge</button>
           <button class="btn small ghost" onclick={() => triage(g, 'escalated')} title="Needs follow-up">Escalate</button>
@@ -212,9 +214,10 @@
             <table class="grid small"><tbody>
               {#each (open[k] as any[]).slice(0, 300) as it}
                 {#if g.kind === 'anomaly'}
-                  <tr class="click" onclick={() => openDetail({ type: 'anomaly', id: it.id })}><td class="nowrap">{fmtTs(it.ts, app.tz, false)}</td><td><Sev level={it.level_num} /></td><td>{it.description}</td></tr>
+                  <tr class="click" onclick={() => openDetail({ type: 'anomaly', id: it.id })}><td class="nowrap">{fmtTs(it.ts, prefs.tz, false)}</td><td><Sev level={it.level_num} /></td><td>{it.description}</td></tr>
                 {:else}
-                  <tr class="click" onclick={() => openDetail({ type: 'alert', id: it.id })}><td class="nowrap">{fmtTs(it.ts, app.tz)}</td><td class="mono">{fileName(String(it.evtx_file ?? ''))}</td><td>#{it.record_id ?? ''}</td><td class="mono det1">{(() => { try { return Object.entries(JSON.parse(it.details ?? '{}')).map(([a, b]) => `${a}: ${b}`).join(' · '); } catch { return ''; } })()}</td></tr>
+                  {@const m = inv.marks[it.id]}
+                  <tr class="click" style={m?.phase ? `box-shadow: inset 4px 0 0 ${phaseColor(m.phase, prefs.phases, prefs.theme)}` : ''} onclick={() => openDetail({ type: 'alert', id: it.id })} oncontextmenu={(e) => { e.stopPropagation(); alertMenu(e, { ...it, rule_title: g.rule_title, host: g.host }); }} title={m?.phase ? `Marked: ${m.phase}` : 'Right-click to mark'}><td class="nowrap">{fmtTs(it.ts, prefs.tz)}</td><td class="mono">{fileName(String(it.evtx_file ?? ''))}</td><td>#{it.record_id ?? ''}</td><td class="mono det1">{(() => { try { return Object.entries(JSON.parse(it.details ?? '{}')).map(([a, b]) => `${a}: ${b}`).join(' · '); } catch { return ''; } })()}</td></tr>
                 {/if}
               {/each}
             </tbody></table>

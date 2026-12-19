@@ -1,6 +1,6 @@
 <script lang="ts">
   // Native pickers in Hayabusa GUI; a small server-side folder browser in browser mode.
-  import { call, isTauri, pickPath } from '../lib/api';
+  import { call } from '../lib/api';
   import { toast } from '../lib/state.svelte';
   let {
     label,
@@ -18,11 +18,6 @@
   let typed = $state('');
 
   async function open() {
-    if (isTauri) {
-      const r = await pickPath({ directory, multiple, filters: extensions.length ? [{ name: extensions.join(', '), extensions }] : undefined, title: label });
-      if (r && r.length) onpick(r);
-      return;
-    }
     browsing = true;
     await list(dir);
   }

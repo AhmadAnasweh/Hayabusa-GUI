@@ -4,7 +4,7 @@
   // the original entity graph. Layouts are deterministic so the picture does not change between loads.
   import { onMount } from 'svelte';
   import cytoscape from 'cytoscape';
-  import { app, toast, load as loadData, peek, go, useTab } from '../lib/state.svelte';
+  import { app, toast, load as loadData, peek, go, useTab, prefs, shared } from '../lib/state.svelte';
   import { SEV, fmtTs, fmtNum, protoColor, PROTO_ORDER, PROTO_OTHER, sev } from '../lib/format';
   import TimeWindow from '../components/TimeWindow.svelte';
   import { pcIcon, towerIcon, cloudIcon, globeIcon } from '../lib/icons';
@@ -48,8 +48,8 @@
   const topo = tabRef ? tabRef.params.topo : localTopo;
 
   const span = $derived(data?.span ?? null);
-  const winFrom = $derived(useRange ? app.range.from : topo.from);
-  const winTo = $derived(useRange ? app.range.to : topo.to);
+  const winFrom = $derived(useRange ? shared.range.from : topo.from);
+  const winTo = $derived(useRange ? shared.range.to : topo.to);
 
   // threat-intel verdicts of the addresses (empty when the case has no lookups)
   let intel: Record<string, { verdict: string; country: string }> = $state({});
@@ -112,7 +112,7 @@
   });
 
   const css = (v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-  const dark = $derived(app.theme === 'dark');
+  const dark = $derived(prefs.theme === 'dark');
 
   function nodeIcon(n: any): string {
     const frame = dark ? '#1b2432' : '#eef2f7';
@@ -272,7 +272,7 @@
     const maxC = Math.max(1, ...edges.map((e) => e.count));
     for (const e of edges) {
       els.push({
-        data: { ...e, id: e.id, source: e.source, target: e.target, color: protoColor(mainProto(e), app.theme), w: 1.5 + (7 * Math.log1p(e.count)) / Math.log1p(maxC), label: edgeLabel(e) },
+        data: { ...e, id: e.id, source: e.source, target: e.target, color: protoColor(mainProto(e), prefs.theme), w: 1.5 + (7 * Math.log1p(e.count)) / Math.log1p(maxC), label: edgeLabel(e) },
         classes: (e.ok === 0 ? 'failonly' : 'okedge') + (showLabels ? ' lbl' : ''),
       });
     }
@@ -319,14 +319,14 @@
       n.ancestors().removeClass('dim');
       const t = intel[d.id];
       const head = (d.kind === 'external_group' ? `<b>${esc(d.label)}</b><br>${d.members} internet addresses not drawn individually` : `<b>${esc(d.id)}</b> · ${kindName(d.kind)}`) + (t ? `<br>threat intel: <b>${esc(t.verdict)}</b>${t.country ? ` · ${esc(t.country)}` : ''}` : '');
-      tip = { x: ev.originalEvent.clientX + 14, y: ev.originalEvent.clientY + 10, html: `${head}<br>${fmtNum(d.in)} in · ${fmtNum(d.out)} out · <span style="color:var(--good)">${fmtNum(d.ok)} ok</span> · <span style="color:var(--bad)">${fmtNum(d.fail)} failed</span>${d.alerts ? `<br>${fmtNum(d.alerts)} medium+ detections` : ''}${d.ips?.length ? `<br>${esc(d.ips.join(', '))}` : ''}<br>${fmtTs(d.first_ts, app.tz, false)} → ${fmtTs(d.last_ts, app.tz, false)}<br><i>click for details</i>` };
+      tip = { x: ev.originalEvent.clientX + 14, y: ev.originalEvent.clientY + 10, html: `${head}<br>${fmtNum(d.in)} in · ${fmtNum(d.out)} out · <span style="color:var(--good)">${fmtNum(d.ok)} ok</span> · <span style="color:var(--bad)">${fmtNum(d.fail)} failed</span>${d.alerts ? `<br>${fmtNum(d.alerts)} medium+ detections` : ''}${d.ips?.length ? `<br>${esc(d.ips.join(', '))}` : ''}<br>${fmtTs(d.first_ts, prefs.tz, false)} → ${fmtTs(d.last_ts, prefs.tz, false)}<br><i>click for details</i>` };
     });
     cy.on('mouseout', 'node', () => { cy!.elements().removeClass('dim hl'); tip = null; });
     cy.on('mouseover', 'edge', (ev) => {
       const d = ev.target.data();
       ev.target.addClass('hl');
-      const ps = (d.protos as any[]).map((p) => `<span style="color:${protoColor(p.proto, app.theme)}">■</span> ${esc(p.proto)}: ${fmtNum(p.count)} (${fmtNum(p.ok)} ok, ${fmtNum(p.fail)} failed)`).join('<br>');
-      tip = { x: ev.originalEvent.clientX + 14, y: ev.originalEvent.clientY + 10, html: `<b>${esc(nodeName(d.source))} → ${esc(d.target)}</b><br>${ps}<br>first ${fmtTs(d.first_ts, app.tz, false)}<br>last ${fmtTs(d.last_ts, app.tz, false)}${d.level ? `<br>highest detection: ${sev(d.level).name}` : ''}<br><i>click: when and what</i>` };
+      const ps = (d.protos as any[]).map((p) => `<span style="color:${protoColor(p.proto, prefs.theme)}">■</span> ${esc(p.proto)}: ${fmtNum(p.count)} (${fmtNum(p.ok)} ok, ${fmtNum(p.fail)} failed)`).join('<br>');
+      tip = { x: ev.originalEvent.clientX + 14, y: ev.originalEvent.clientY + 10, html: `<b>${esc(nodeName(d.source))} → ${esc(d.target)}</b><br>${ps}<br>first ${fmtTs(d.first_ts, prefs.tz, false)}<br>last ${fmtTs(d.last_ts, prefs.tz, false)}${d.level ? `<br>highest detection: ${sev(d.level).name}` : ''}<br><i>click: when and what</i>` };
     });
     cy.on('mouseout', 'edge', (ev) => { ev.target.removeClass('hl'); tip = null; });
     cy.on('tap', 'edge', (ev) => {
@@ -346,7 +346,7 @@
   const esc = (s: any) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
   $effect(() => {
-    void data; void mode; void labels; void app.theme; void el; void intel;
+    void data; void mode; void labels; void prefs.theme; void el; void intel;
     draw();
   });
   // A drawing made while its area had no size (window still laying out, view switched mid-load) stays
@@ -418,7 +418,7 @@
       <span class="mut">Protocols</span>
       {#each shownProtos.filter((p) => protoCount.has(p)) as p}
         <button class="pchip" class:off={protos.length > 0 && !protos.includes(p)} onclick={() => toggleProto(p)} title="Show only selected protocols (click again to remove)">
-          <span class="sw" style="background:{protoColor(p, app.theme)}"></span>{p} <span class="mut">{fmtNum(protoCount.get(p))}</span>
+          <span class="sw" style="background:{protoColor(p, prefs.theme)}"></span>{p} <span class="mut">{fmtNum(protoCount.get(p))}</span>
         </button>
       {/each}
       {#if protos.length}<button class="btn small ghost" onclick={() => (protos = [])}>all</button>{/if}
@@ -433,8 +433,8 @@
         <TimeWindow hours={data?.hours ?? []} lo={span.lo} hi={span.hi} bind:from={topo.from} bind:to={topo.to} bind:viewLo={topo.viewLo} bind:viewHi={topo.viewHi} />
       {/if}
       <div class="row toolbar small">
-        <label class="inline" title="Use the range selected on the Hayabusa timeline (Shift+drag there) instead of this page's own window"><input type="checkbox" bind:checked={useRange} disabled={app.range.from === null} /> use the timeline selection</label>
-        {#if useRange}<span class="mono">{fmtTs(app.range.from, app.tz, false)} → {fmtTs(app.range.to, app.tz, false)}</span>{/if}
+        <label class="inline" title="Use the range selected on the Hayabusa timeline (Shift+drag there) instead of this page's own window"><input type="checkbox" bind:checked={useRange} disabled={shared.range.from === null} /> use the timeline selection</label>
+        {#if useRange}<span class="mono">{fmtTs(shared.range.from, prefs.tz, false)} → {fmtTs(shared.range.to, prefs.tz, false)}</span>{/if}
         <div class="spacer"></div>
         {#if mode !== 'matrix'}<button class="btn small" onclick={() => cy?.fit(undefined, 40)}>Fit</button>{/if}
       </div>
@@ -488,7 +488,7 @@
             <div>Inbound</div><div>{fmtNum(selNode.in)}</div>
             <div>Outbound</div><div>{fmtNum(selNode.out)}</div>
             <div>Successful / failed</div><div>{fmtNum(selNode.ok)} / {fmtNum(selNode.fail)}</div>
-            <div>Active</div><div>{fmtTs(selNode.first_ts, app.tz, false)} → {fmtTs(selNode.last_ts, app.tz, false)}</div>
+            <div>Active</div><div>{fmtTs(selNode.first_ts, prefs.tz, false)} → {fmtTs(selNode.last_ts, prefs.tz, false)}</div>
             {#if selNode.ips?.length}<div>Addresses</div><div class="mono">{selNode.ips.join(', ')}</div>{/if}
             {#if selNode.alerts}<div>Detections</div><div>{fmtNum(selNode.alerts)} medium or higher</div>{/if}
           </div>
@@ -501,7 +501,7 @@
             {#each (data?.edges ?? []).filter((e: any) => e.source === selNode.id || e.target === selNode.id).sort((a: any, b: any) => b.count - a.count).slice(0, 40) as e}
               <tr class="click" onclick={() => (sel = { src: e.source, dst: e.target, label: nodeName(e.source) })}>
                 <td>{e.source === selNode.id ? '→ ' + e.target : '← ' + nodeName(e.source)}</td>
-                <td><span class="sw" style="background:{protoColor(mainProto(e), app.theme)}"></span>{e.protos.map((p: any) => p.proto).join(', ')}</td>
+                <td><span class="sw" style="background:{protoColor(mainProto(e), prefs.theme)}"></span>{e.protos.map((p: any) => p.proto).join(', ')}</td>
                 <td>{fmtNum(e.count)}</td><td class:bad={e.ok === 0}>{e.ok === 0 ? 'failed' : fmtNum(e.ok) + ' ok'}</td>
               </tr>
             {/each}
@@ -519,7 +519,7 @@
       <span class="li"><span class="ln"></span>successful</span>
       <span class="li"><span class="ln dash"></span>failed attempts only</span>
       <span class="li">line colour = main protocol, width = number of events</span>
-      {#each PROTO_ORDER as p}<span class="li"><span class="sw" style="background:{protoColor(p, app.theme)}"></span>{p}</span>{/each}
+      {#each PROTO_ORDER as p}<span class="li"><span class="sw" style="background:{protoColor(p, prefs.theme)}"></span>{p}</span>{/each}
       <span class="li"><span class="sw" style="background:{PROTO_OTHER}"></span>other</span>
     </div>
   {/if}

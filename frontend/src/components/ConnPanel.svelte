@@ -1,7 +1,7 @@
 <script lang="ts">
   // "When and what is this connection": everything behind one line of a network view.
   import { call } from '../lib/api';
-  import { app, drill, openDetail, toast } from '../lib/state.svelte';
+  import { app, drill, openDetail, toast, prefs } from '../lib/state.svelte';
   import { fmtTs, fmtNum, fmtDay, protoColor, sev } from '../lib/format';
   import Sev from './Sev.svelte';
 
@@ -52,17 +52,17 @@
   {#if d?.total}
     <div class="kv small">
       <div>Events</div><div><b>{fmtNum(d.total.n)}</b> · <span class="ok">{fmtNum(d.total.ok)} successful</span> · <span class="bad">{fmtNum(d.total.fail)} failed</span></div>
-      <div>First seen</div><div>{fmtTs(d.total.first_ts, app.tz)}</div>
-      <div>Last seen</div><div>{fmtTs(d.total.last_ts, app.tz)}</div>
+      <div>First seen</div><div>{fmtTs(d.total.first_ts, prefs.tz)}</div>
+      <div>Last seen</div><div>{fmtTs(d.total.last_ts, prefs.tz)}</div>
     </div>
     <h3 style="margin-top:10px">What</h3>
     <table class="grid small"><tbody>
       <tr><th>Protocol</th><th>Events</th><th>OK</th><th>Failed</th><th>First</th><th>Detection</th><th></th></tr>
       {#each d.protos as p}
         <tr>
-          <td class="nowrap"><span class="sw" style="background:{protoColor(p.proto, app.theme)}"></span>{p.proto}</td>
+          <td class="nowrap"><span class="sw" style="background:{protoColor(p.proto, prefs.theme)}"></span>{p.proto}</td>
           <td>{fmtNum(p.n)}</td><td>{fmtNum(p.ok)}</td><td>{fmtNum(p.fail)}</td>
-          <td class="nowrap">{fmtTs(p.first_ts, app.tz, false)}</td>
+          <td class="nowrap">{fmtTs(p.first_ts, prefs.tz, false)}</td>
           <td>{#if p.level}<Sev level={p.level} />{:else}<span class="mut">none</span>{/if}</td>
           <td><button class="btn small" onclick={() => openAll(p.proto)}>events</button></td>
         </tr>
@@ -79,11 +79,11 @@
           <rect x={bx} y={H - h} width={bw} height={h} rx="1.5" fill="var(--accent)" opacity=".9" />
           {#if hf > 0}<rect x={bx} y={H - hf} width={bw} height={hf} rx="1.5" fill="#e34948" opacity=".85" />{/if}
           <rect x={bx - 1} y="0" width={bw + 2} height={H} fill="transparent" role="presentation"
-            onmousemove={(e) => (tip = { x: e.clientX + 12, y: e.clientY + 10, text: `${fmtDay(x.day, app.tz)}: ${fmtNum(x.n)} events, ${fmtNum(x.fail)} failed` })} />
+            onmousemove={(e) => (tip = { x: e.clientX + 12, y: e.clientY + 10, text: `${fmtDay(x.day, prefs.tz)}: ${fmtNum(x.n)} events, ${fmtNum(x.fail)} failed` })} />
         {/each}
         <line x1="0" x2={W} y1={H + 0.5} y2={H + 0.5} stroke="var(--line2)" />
-        <text x="0" y={H + 13} font-size="10" fill="var(--mut)">{fmtDay(days[0].day, app.tz)}</text>
-        <text x={W} y={H + 13} font-size="10" fill="var(--mut)" text-anchor="end">{fmtDay(days[days.length - 1].day, app.tz)}</text>
+        <text x="0" y={H + 13} font-size="10" fill="var(--mut)">{fmtDay(days[0].day, prefs.tz)}</text>
+        <text x={W} y={H + 13} font-size="10" fill="var(--mut)" text-anchor="end">{fmtDay(days[days.length - 1].day, prefs.tz)}</text>
       </svg>
       <div class="mut small"><span class="sw" style="background:var(--accent)"></span>all events <span class="sw" style="background:#e34948;margin-left:8px"></span>failed</div>
     {/if}
@@ -99,7 +99,7 @@
     <table class="grid small"><tbody>
       {#each d.first as e}
         <tr class="click" onclick={() => openDetail({ type: 'event', uid: e.uid })} title="Open the raw event">
-          <td class="nowrap">{fmtTs(e.ts, app.tz, false)}</td><td>{e.proto}{lt(e.logon_type)}</td><td class:bad={e.outcome === 'fail'}>{e.outcome}</td><td class="mono">{e.user ?? ''}</td><td>{e.event_id}</td><td>{#if e.level}<span class="dot" style="background:{sev(e.level).color}"></span>{/if}</td>
+          <td class="nowrap">{fmtTs(e.ts, prefs.tz, false)}</td><td>{e.proto}{lt(e.logon_type)}</td><td class:bad={e.outcome === 'fail'}>{e.outcome}</td><td class="mono">{e.user ?? ''}</td><td>{e.event_id}</td><td>{#if e.level}<span class="dot" style="background:{sev(e.level).color}"></span>{/if}</td>
         </tr>
       {/each}
     </tbody></table>

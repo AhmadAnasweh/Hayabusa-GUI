@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { call } from '../lib/api';
-  import { app, openDetail, toast } from '../lib/state.svelte';
+  import { app, openDetail, toast, prefs, shared } from '../lib/state.svelte';
   import { fmtTs, sev } from '../lib/format';
 
   let hosts: any[] = $state([]);
@@ -27,7 +27,7 @@
     if (!host) return;
     loading = true;
     try {
-      const r: any = await call('process.tree', { host, search, only_alerted: onlyAlerted, from_ts: useRange ? app.range.from : null, to_ts: useRange ? app.range.to : null, limit: 8000 });
+      const r: any = await call('process.tree', { host, search, only_alerted: onlyAlerted, from_ts: useRange ? shared.range.from : null, to_ts: useRange ? shared.range.to : null, limit: 8000 });
       procs = r.processes;
       truncated = r.truncated;
     } catch (e) {
@@ -36,7 +36,7 @@
     loading = false;
   }
   $effect(() => {
-    void host; void onlyAlerted; void useRange; void app.range.from; void app.range.to;
+    void host; void onlyAlerted; void useRange; void shared.range.from; void shared.range.to;
     untrack(load); // the search box applies on Enter / Apply, not on every keystroke
   });
 
@@ -104,7 +104,7 @@
           <button class="main" data-pkey={n.p.pkey} disabled={n.p.ghost} onclick={() => { selected = n.p.pkey; openDetail({ type: 'process', pkey: n.p.pkey }); }} title={n.p.ghost ? 'Parent process not recorded in these logs' : 'Open process details'}>
             <span class="img" class:ghost={n.p.ghost}>{base(n.p.image)}</span>
             {#if !n.p.ghost}
-              <span class="mut small">PID {n.p.pid ?? '?'} · {fmtTs(n.p.ts, app.tz, false)} · {n.p.user ?? ''}</span>
+              <span class="mut small">PID {n.p.pid ?? '?'} · {fmtTs(n.p.ts, prefs.tz, false)} · {n.p.user ?? ''}</span>
               {#if n.p.alerts}<span class="sev" style="background:{sev(n.p.level).color};color:{sev(n.p.level).text}" title="{n.p.alerts} Hayabusa detection(s) of severity low or higher">{n.p.alerts} alert{n.p.alerts > 1 ? 's' : ''}</span>{/if}
               {#if n.p.net}<span class="chip" title="Network connections (Sysmon 3)">⇄ {n.p.net}</span>{/if}
               {#if n.children.length && collapsed[n.p.pkey]}<span class="chip">{n.children.length} children</span>{/if}

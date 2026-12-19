@@ -1,15 +1,21 @@
 <script lang="ts">
-  // The one right-click menu of the app (app.menu): values in tables and in the detail panel, tabs.
+  // The one right-click menu of the app (app.menu), with submenus, colour swatches and check marks.
+  // Keyboard: arrows move, Right / Enter opens a submenu, Left / Escape goes back.
   import { tick } from 'svelte';
   import { app } from '../lib/state.svelte';
+  import type { MenuItem } from '../lib/state.svelte';
 
   let el: HTMLDivElement | undefined = $state();
   let pos = $state({ x: 0, y: 0 });
+  // open submenus, one per level: index of the item and the box position
+  let subs: { items: MenuItem[]; x: number; y: number; parent: number }[] = $state([]);
+  let subEls: HTMLDivElement[] = $state([]);
+
   $effect(() => {
     const m = app.menu;
+    subs = [];
     if (!m) return;
     pos = { x: m.x, y: m.y };
-    // keep the menu inside the window
     tick().then(() => {
       if (!el) return;
       const r = el.getBoundingClientRect();
@@ -19,40 +25,107 @@
   });
   function close() {
     app.menu = null;
+    subs = [];
   }
-  function pick(a?: () => void) {
+  function pick(it: MenuItem) {
+    if (it.children) return;
     close();
-    a?.();
+    it.action?.();
   }
-  function key(e: KeyboardEvent) {
-    if (!el) return;
-    const bs = [...el.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+  async function openSub(level: number, idx: number, items: MenuItem[], btn: HTMLElement, focus = false) {
+    const r = btn.getBoundingClientRect();
+    subs = [...subs.slice(0, level), { items, x: r.right - 2, y: r.top - 5, parent: idx }];
+    await tick();
+    const box = subEls[level];
+    if (!box) return;
+    const b = box.getBoundingClientRect();
+    const s = subs[level];
+    // flip to the left side / up when there is no room
+    const x = s.x + b.width > window.innerWidth - 4 ? Math.max(4, r.left - b.width + 2) : s.x;
+    const y = Math.max(4, Math.min(s.y, window.innerHeight - b.height - 6));
+    subs[level] = { ...s, x, y };
+    if (focus) box.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+  }
+  function hover(level: number, idx: number, it: MenuItem, e: MouseEvent) {
+    if (it.children && !it.disabled) openSub(level, idx, it.children, e.currentTarget as HTMLElement);
+    else if (subs.length > level) subs = subs.slice(0, level);
+  }
+  function key(e: KeyboardEvent, level: number) {
+    const box = level === 0 ? el : subEls[level - 1];
+    if (!box) return;
+    const bs = [...box.querySelectorAll<HTMLButtonElement>(':scope > button:not(:disabled)')];
     const i = bs.indexOf(document.activeElement as HTMLButtonElement);
     if (e.key === 'ArrowDown') { bs[(i + 1) % bs.length]?.focus(); e.preventDefault(); }
     else if (e.key === 'ArrowUp') { bs[(i - 1 + bs.length) % bs.length]?.focus(); e.preventDefault(); }
-    else if (e.key === 'Escape') { close(); e.preventDefault(); e.stopPropagation(); }
+    else if (e.key === 'ArrowRight' || (e.key === 'Enter' && (document.activeElement as HTMLElement)?.dataset.sub)) {
+      const b = document.activeElement as HTMLButtonElement;
+      const idx = Number(b?.dataset.idx);
+      const items = level === 0 ? app.menu?.items : subs[level - 1]?.items;
+      const it = items?.[idx];
+      if (it?.children) { openSub(level, idx, it.children, b, true); e.preventDefault(); }
+    } else if (e.key === 'ArrowLeft' && level > 0) {
+      subs = subs.slice(0, level - 1);
+      const parentBox = level - 1 === 0 ? el : subEls[level - 2];
+      parentBox?.querySelector<HTMLButtonElement>(`button[data-idx="${subs.length ? '' : ''}"]`);
+      (parentBox?.querySelectorAll<HTMLButtonElement>(':scope > button')[0])?.focus();
+      e.preventDefault();
+    } else if (e.key === 'Escape') { close(); e.preventDefault(); e.stopPropagation(); }
+  }
+  function outside(e: MouseEvent) {
+    if (!app.menu) return;
+    const t = e.target as Node;
+    if (el?.contains(t) || subEls.some((s) => s?.contains(t))) return;
+    close();
   }
 </script>
 
-<svelte:window onmousedown={(e) => { if (app.menu && el && !el.contains(e.target as Node)) close(); }} onblur={close} onresize={close} />
+<svelte:window onmousedown={outside} onblur={close} onresize={close} />
+
+{#snippet list(items: MenuItem[], level: number)}
+  {#each items as it, idx}
+    {#if it.separator}<div class="sep"></div>
+    {:else if it.header}<div class="hdr">{it.label}</div>
+    {:else}
+      <button role="menuitem" class:danger={it.danger} disabled={it.disabled} data-idx={idx} data-sub={it.children ? '1' : undefined}
+        aria-haspopup={it.children ? 'menu' : undefined}
+        class:open={subs[level]?.parent === idx && !!it.children}
+        onmouseenter={(e) => hover(level, idx, it, e)}
+        onclick={(e) => { if (it.children) openSub(level, idx, it.children, e.currentTarget as HTMLElement, true); else pick(it); }}>
+        <span class="ck">{#if it.checked}✓{/if}</span>
+        {#if it.swatch}<span class="sw" style="background:{it.swatch}"></span>{/if}
+        <span class="lbl">{it.label}</span>
+        {#if it.hint}<span class="hint">{it.hint}</span>{/if}
+        {#if it.children}<span class="arr">›</span>{/if}
+      </button>
+    {/if}
+  {/each}
+{/snippet}
 
 {#if app.menu}
-  <div class="ctx" bind:this={el} style="left:{pos.x}px;top:{pos.y}px" role="menu" tabindex="-1" aria-label={app.menu.title ?? 'Menu'} onkeydown={key}>
-    {#if app.menu.title}<div class="ttl mono">{app.menu.title}</div>{/if}
-    {#each app.menu.items as it}
-      {#if it.separator}<div class="sep"></div>
-      {:else}<button role="menuitem" disabled={it.disabled} onclick={() => pick(it.action)}><span class="lbl">{it.label}</span>{#if it.hint}<span class="hint">{it.hint}</span>{/if}</button>{/if}
-    {/each}
+  <div class="ctx" bind:this={el} style="left:{pos.x}px;top:{pos.y}px" role="menu" tabindex="-1" aria-label={app.menu.title ?? 'Menu'} onkeydown={(e) => key(e, 0)} data-testid="context-menu">
+    {#if app.menu.title}<div class="ttl">{app.menu.title}</div>{/if}
+    {@render list(app.menu.items, 0)}
   </div>
+  {#each subs as s, level (level + ':' + s.parent)}
+    <div class="ctx sub" bind:this={subEls[level]} style="left:{s.x}px;top:{s.y}px" role="menu" tabindex="-1" onkeydown={(e) => key(e, level + 1)}>
+      {@render list(s.items, level + 1)}
+    </div>
+  {/each}
 {/if}
 
 <style>
-  .ctx { position: fixed; z-index: 3000; min-width: 240px; max-width: min(520px, 90vw); background: var(--panel); border: 1px solid var(--line2); border-radius: var(--radius); box-shadow: 0 10px 28px rgba(0, 0, 0, .35); padding: 4px; }
-  .ttl { font-size: 11px; color: var(--mut); padding: 3px 8px 5px; border-bottom: 1px solid var(--line); margin-bottom: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  button { display: flex; gap: 14px; width: 100%; text-align: left; background: none; border: 0; border-radius: 4px; padding: 5px 8px; cursor: pointer; align-items: baseline; }
-  button:hover:not(:disabled), button:focus-visible { background: var(--hover); outline: none; }
+  .ctx { position: fixed; z-index: 3000; min-width: 250px; max-width: min(560px, 92vw); max-height: 86vh; overflow: auto; background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; box-shadow: 0 12px 30px rgba(0, 0, 0, .38); padding: 4px; }
+  .ctx.sub { z-index: 3001; min-width: 220px; }
+  .ttl { font-size: 12px; color: var(--fg2); font-weight: 600; padding: 4px 8px 6px; border-bottom: 1px solid var(--line); margin-bottom: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 520px; }
+  .hdr { font-size: 11px; color: var(--mut); padding: 5px 8px 2px; text-transform: uppercase; letter-spacing: .04em; }
+  button { display: flex; gap: 8px; width: 100%; text-align: left; background: none; border: 0; border-radius: 5px; padding: 5px 8px 5px 4px; cursor: pointer; align-items: center; font-size: 13px; }
+  button:hover:not(:disabled), button:focus-visible, button.open { background: var(--hover); outline: none; }
   button:disabled { opacity: .45; cursor: default; }
+  button.danger .lbl { color: var(--bad); }
+  .ck { width: 14px; text-align: center; color: var(--accent); font-weight: 700; flex: none; }
+  .sw { width: 12px; height: 12px; border-radius: 3px; flex: none; box-shadow: inset 0 0 0 1px rgba(0,0,0,.25); }
   .lbl { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hint { color: var(--mut); font-size: 11px; white-space: nowrap; }
+  .arr { color: var(--mut); font-size: 15px; line-height: 1; }
   .sep { height: 1px; background: var(--line); margin: 3px 4px; }
 </style>

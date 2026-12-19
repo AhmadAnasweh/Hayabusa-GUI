@@ -6,7 +6,7 @@
   // Every Search tab keeps its own query, filters and time range.
   import { untrack } from 'svelte';
   import { call } from '../lib/api';
-  import { app, openDetail, toast, useTab, valueMenu, go, load as loadData } from '../lib/state.svelte';
+  import { app, openDetail, toast, useTab, valueMenu, go, load as loadData, prefs, shared } from '../lib/state.svelte';
   import type { SearchFilter } from '../lib/state.svelte';
   import { SEV, fmtTs, parseTs, parseJsonArr, clip, fmtNum, eventFields, detailPairs, filterText } from '../lib/format';
   import Sev from '../components/Sev.svelte';
@@ -65,20 +65,20 @@
       kind = 'events';
       minLevel = 0;
       delete p.filters;
-    } else if (!saved && app.range.from !== null) {
-      setRange(app.range.from, app.range.to);
+    } else if (!saved && shared.range.from !== null) {
+      setRange(shared.range.from, shared.range.to);
     }
   }
 
   function setRange(a: number | null, b: number | null) {
-    fromS = a != null ? fmtTs(a, app.tz).replace(/ (UTC|[+-]\d\d:\d\d)$/, '') : '';
-    toS = b != null ? fmtTs(b, app.tz).replace(/ (UTC|[+-]\d\d:\d\d)$/, '') : '';
+    fromS = a != null ? fmtTs(a, prefs.tz).replace(/ (UTC|[+-]\d\d:\d\d)$/, '') : '';
+    toS = b != null ? fmtTs(b, prefs.tz).replace(/ (UTC|[+-]\d\d:\d\d)$/, '') : '';
     // keep microsecond precision unless the analyst edits the text
     exact = { fromS, toS, from: a, to: b };
   }
   function times(): { from: number | null; to: number | null } | null {
-    const from = fromS ? (fromS === exact.fromS && exact.from !== null ? exact.from : parseTs(fromS, app.tz)) : null;
-    let to = toS ? (toS === exact.toS && exact.to !== null ? exact.to : parseTs(toS, app.tz)) : null;
+    const from = fromS ? (fromS === exact.fromS && exact.from !== null ? exact.from : parseTs(fromS, prefs.tz)) : null;
+    let to = toS ? (toS === exact.toS && exact.to !== null ? exact.to : parseTs(toS, prefs.tz)) : null;
     // a typed end time includes the whole last millisecond / second / minute shown
     if (to !== null && !(toS === exact.toS && exact.to !== null)) to += /\.\d{3}$/.test(toS) ? 999 : /:\d\d:\d\d$/.test(toS) ? 999_999 : 59_999_999;
     if ((fromS && from === null) || (toS && to === null)) return null;
@@ -274,11 +274,11 @@
   </div>
 
   <div class="row small">
-    <label class="inline" title="Start of this tab's time range ({app.tz === 'utc' ? 'UTC' : 'local time'})">From <input type="text" bind:value={fromS} placeholder="YYYY-MM-DD HH:MM:SS" style="width:170px" onkeydown={(e) => e.key === 'Enter' && run()} /></label>
+    <label class="inline" title="Start of this tab's time range ({prefs.tz === 'utc' ? 'UTC' : 'local time'})">From <input type="text" bind:value={fromS} placeholder="YYYY-MM-DD HH:MM:SS" style="width:170px" onkeydown={(e) => e.key === 'Enter' && run()} /></label>
     <label class="inline">To <input type="text" bind:value={toS} placeholder="YYYY-MM-DD HH:MM:SS" style="width:170px" onkeydown={(e) => e.key === 'Enter' && run()} /></label>
-    <span class="mut">({app.tz === 'utc' ? 'UTC' : 'local'})</span>
+    <span class="mut">({prefs.tz === 'utc' ? 'UTC' : 'local'})</span>
     <button class="btn small" onclick={() => { setRange(null, null); run(); }} title="Search the whole case">Whole case</button>
-    <button class="btn small" disabled={app.range.from === null} onclick={() => { setRange(app.range.from, app.range.to); run(); }} title="Use the range selected on the timeline">Timeline selection</button>
+    <button class="btn small" disabled={shared.range.from === null} onclick={() => { setRange(shared.range.from, shared.range.to); run(); }} title="Use the range selected on the timeline">Timeline selection</button>
     <label class="inline">Host <input type="text" bind:value={host} placeholder="any" style="width:120px" onkeydown={(e) => e.key === 'Enter' && run()} /></label>
     {#if kind === 'alerts'}
       <label class="inline" title="Hide detections below this severity">Min severity <select bind:value={minLevel} onchange={() => run()}><option value={0}>any</option>{#each [1, 2, 3, 4, 5] as n}<option value={n}>{SEV[n].name}</option>{/each}</select></label>
@@ -332,11 +332,11 @@
       {#if kind === 'alerts'}
         <table class="grid res">
           <colgroup><col style="width:204px" /><col style="width:150px" /><col style="width:96px" /><col style="width:24%" /><col style="width:110px" /><col style="width:110px" /><col /></colgroup>
-          <thead><tr><th>Time ({app.tz === 'utc' ? 'UTC' : 'local'})</th><th>Host</th><th>Severity</th><th>Rule (Hayabusa)</th><th>ATT&amp;CK</th><th>Event</th><th>Details <span class="mut">(right-click a value)</span></th></tr></thead>
+          <thead><tr><th>Time ({prefs.tz === 'utc' ? 'UTC' : 'local'})</th><th>Host</th><th>Severity</th><th>Rule (Hayabusa)</th><th>ATT&amp;CK</th><th>Event</th><th>Details <span class="mut">(right-click a value)</span></th></tr></thead>
           <tbody>
             {#each rows as r, i (r.id ?? 'row' + i)}
               <tr class="click" class:selected={selected === r.id} onclick={() => rowClick(r)}>
-                <td class="mono small cut" title={fmtTs(r.ts, app.tz)}>{fmtTs(r.ts, app.tz)}</td>
+                <td class="mono small cut" title={fmtTs(r.ts, prefs.tz)}>{fmtTs(r.ts, prefs.tz)}</td>
                 <td class="mono cut" title={r.host} oncontextmenu={(e) => valueMenu(e, 'host', r.host)}>{r.host}</td>
                 <td oncontextmenu={(e) => valueMenu(e, 'level', ['', 'informational', 'low', 'medium', 'high', 'critical'][r.level_num] ?? '')}><Sev level={r.level_num} /></td>
                 <td class="wrap2" title={r.rule_title} oncontextmenu={(e) => valueMenu(e, 'rule', r.rule_title)}>{r.rule_title}{#if r.is_correlation} <span class="chip small" title="Correlation rule over several events">correlation</span>{/if}{#if r.tag} <span class="chip {r.tag === 'suspicious' ? 'tag-suspicious' : r.tag === 'benign' ? 'tag-benign' : 'tag-review'}">{r.tag}</span>{/if}</td>
@@ -350,13 +350,13 @@
       {:else}
         <table class="grid res">
           <colgroup><col style="width:204px" /><col style="width:140px" /><col style="width:150px" /><col style="width:64px" />{#each columns as _c}<col style="width:160px" />{/each}<col /></colgroup>
-          <thead><tr><th>Time ({app.tz === 'utc' ? 'UTC' : 'local'})</th><th>Host</th><th>Channel</th><th>Event ID</th>
+          <thead><tr><th>Time ({prefs.tz === 'utc' ? 'UTC' : 'local'})</th><th>Host</th><th>Channel</th><th>Event ID</th>
             {#each columns as c}<th class="mono" title={c}>{c} <button class="colx" aria-label="Remove column {c}" onclick={() => toggleColumn(c)}>✕</button></th>{/each}
             <th>Event data <span class="mut">(right-click a value)</span></th></tr></thead>
           <tbody>
             {#each rows as r, i (r.uid + ':' + i)}
               <tr class="click" class:selected={selected === r.uid} onclick={() => rowClick(r)}>
-                <td class="mono small cut" title={fmtTs(r.ts, app.tz)}>{fmtTs(r.ts, app.tz)}</td>
+                <td class="mono small cut" title={fmtTs(r.ts, prefs.tz)}>{fmtTs(r.ts, prefs.tz)}</td>
                 <td class="mono cut" title={r.host} oncontextmenu={(e) => valueMenu(e, 'host', r.host)}>{r.host}</td>
                 <td class="small cut" title={r.channel} oncontextmenu={(e) => valueMenu(e, 'channel', r.channel)}>{shortChannel(r.channel)}</td>
                 <td oncontextmenu={(e) => valueMenu(e, 'EventID', r.event_id)} title="Right click: include / exclude Event ID {r.event_id}">{r.event_id}</td>

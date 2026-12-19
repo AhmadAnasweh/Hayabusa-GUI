@@ -1,7 +1,7 @@
 <script lang="ts">
   // Built-in baseline rules: what is unusual for each host compared with its own history.
   import { call } from '../lib/api';
-  import { app, openDetail, toast, load as loadData, peek } from '../lib/state.svelte';
+  import { app, openDetail, toast, load as loadData, peek, prefs } from '../lib/state.svelte';
   import { SEV, fmtTs, fmtNum, fmtDay, sev } from '../lib/format';
   import Sev from '../components/Sev.svelte';
 
@@ -123,15 +123,15 @@
             {#each c.pts as p}
               {@const over = p[1] > c.thr && p[1] >= 2 * Math.max(1, c.med)}
               <rect x={c.x(p[0])} y={c.y(p[1])} width={c.bw} height={Math.max(0.5, H - c.y(p[1]))} rx="1" fill={over ? SEV[4].color : 'var(--accent)'} opacity={over ? 1 : 0.75} />
-              <rect x={c.x(p[0]) - 1} y="0" width={c.bw + 2} height={H} fill="transparent" role="presentation" onmousemove={(e) => (tip = { x: e.clientX + 12, y: e.clientY + 10, text: `${v.host} ${fmtDay(p[0], app.tz)}: ${fmtNum(p[1])} (${c.med ? (p[1] / c.med).toFixed(1) + '× median' : 'median 0'})` })} />
+              <rect x={c.x(p[0]) - 1} y="0" width={c.bw + 2} height={H} fill="transparent" role="presentation" onmousemove={(e) => (tip = { x: e.clientX + 12, y: e.clientY + 10, text: `${v.host} ${fmtDay(p[0], prefs.tz)}: ${fmtNum(p[1])} (${c.med ? (p[1] / c.med).toFixed(1) + '× median' : 'median 0'})` })} />
               {#if fl?.has(Math.floor(p[0] / 864e8)) && METRIC_RULE[metric]}<text x={c.x(p[0]) + c.bw / 2} y={Math.max(9, c.y(p[1]) - 2)} font-size="9" text-anchor="middle" fill={SEV[4].color}>▲</text>{/if}
             {/each}
             <line x1="0" x2={W} y1={c.y(c.med)} y2={c.y(c.med)} stroke="var(--fg2)" stroke-width="1.5" />
             <line x1="0" x2={W} y1={c.y(c.thr)} y2={c.y(c.thr)} stroke="var(--fg2)" stroke-width="1" stroke-dasharray="4 3" />
             {#if v.learning_until}<rect x="0" y="0" width={Math.max(0, c.x(v.learning_until + 864e8))} height={H} fill="var(--fg)" opacity="0.05" /><text x="3" y="10" font-size="9" fill="var(--mut)">learning</text>{/if}
             <line x1="0" x2={W} y1={H + 0.5} y2={H + 0.5} stroke="var(--line2)" />
-            <text x="0" y={H + 13} font-size="9" fill="var(--mut)">{fmtDay(c.lo, app.tz)}</text>
-            <text x={W} y={H + 13} font-size="9" fill="var(--mut)" text-anchor="end">{fmtDay(c.hi - 864e8, app.tz)}</text>
+            <text x="0" y={H + 13} font-size="9" fill="var(--mut)">{fmtDay(c.lo, prefs.tz)}</text>
+            <text x={W} y={H + 13} font-size="9" fill="var(--mut)" text-anchor="end">{fmtDay(c.hi - 864e8, prefs.tz)}</text>
           </svg>
         </div>
       {:else}
@@ -153,7 +153,7 @@
         <tr><th></th><th>When</th><th>Host</th><th>Rule</th><th>Finding</th></tr>
         {#each list.slice(0, 600) as a (a.id)}
           <tr class="click" onclick={() => openDetail({ type: 'anomaly', id: a.id })}>
-            <td><Sev level={a.level_num} /></td><td class="nowrap">{fmtTs(a.ts, app.tz, false)}</td><td class="mono">{a.host ?? ''}</td><td class="nowrap">{a.rule_id}</td><td>{a.description}</td>
+            <td><Sev level={a.level_num} /></td><td class="nowrap">{fmtTs(a.ts, prefs.tz, false)}</td><td class="mono">{a.host ?? ''}</td><td class="nowrap">{a.rule_id}</td><td>{a.description}</td>
           </tr>
         {:else}
           <tr><td colspan="5" class="mut">No findings with these filters.</td></tr>

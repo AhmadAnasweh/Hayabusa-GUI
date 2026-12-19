@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { app, drill, openDetail, toast, load as loadData, peek, go } from '../lib/state.svelte';
-  import { SEV, fmtTs, fmtNum, sev, fmtDur } from '../lib/format';
+  import { app, drill, openDetail, toast, load as loadData, peek, go, prefs, shared, inv } from '../lib/state.svelte';
+  import { SEV, fmtTs, fmtNum, sev, fmtDur, phaseColor } from '../lib/format';
+  import { alertMenu, groupMenu } from '../lib/marking';
   import Sev from '../components/Sev.svelte';
 
   let minLevel = $state(2);
@@ -10,7 +11,7 @@
   let seq = 0;
   async function load() {
     const my = ++seq;
-    const params = { from_ts: app.range.from, to_ts: app.range.to, min_level: minLevel, max_sentences: 600 };
+    const params = { from_ts: shared.range.from, to_ts: shared.range.to, min_level: minLevel, max_sentences: 600 };
     const hit = peek('summary', params);
     if (hit) { data = hit; loading = false; return; }
     loading = true;
@@ -24,7 +25,7 @@
     loading = false;
   }
   $effect(() => {
-    void app.range.from; void app.range.to; void minLevel; void app.dataVersion;
+    void shared.range.from; void shared.range.to; void minLevel; void app.dataVersion;
     load();
   });
   function openSentence(s: any) {
@@ -41,10 +42,10 @@
 <div class="col">
   <div class="row">
     <h2>Attack summary</h2>
-    <span class="chip" title="Set a range by Shift+dragging on the timeline">
-      {#if app.range.from !== null}{fmtTs(app.range.from, app.tz, false)} → {fmtTs(app.range.to, app.tz, false)} ({fmtDur(app.range.to! - app.range.from)}){:else}Whole case (no range selected){/if}
+    <span class="chip" title="The global time range (header): set it on any timeline or histogram by dragging">
+      {#if shared.range.from !== null}{fmtTs(shared.range.from, prefs.tz, false)} → {fmtTs(shared.range.to, prefs.tz, false)} ({fmtDur(shared.range.to! - shared.range.from)}){:else}Whole case (no range selected){/if}
     </span>
-    {#if app.range.from === null}<button class="btn small" onclick={() => go('timeline')}>Select a range on the timeline</button>{/if}
+    {#if shared.range.from === null}<button class="btn small" onclick={() => go('timeline')}>Select a range on the Detection timeline</button>{/if}
     <label class="inline" title="Lowest detection severity used in the narrative">Narrative from severity <select bind:value={minLevel}>{#each [1, 2, 3, 4, 5] as n}<option value={n}>{SEV[n].name}</option>{/each}</select></label>
     <div class="spacer"></div>
     {#if loading}<span class="mut small">building…</span>{/if}
@@ -55,7 +56,7 @@
       <div class="card" title="Raw events in the range"><span class="big">{fmtNum(c.events)}</span><span class="lbl">events</span></div>
       <div class="card" title="Hayabusa detections in the range (all severities)"><span class="big">{fmtNum(c.alerts)}</span><span class="lbl">detections</span></div>
       {#each c.alerts_by_level as l}
-        <button class="card click" onclick={() => drill({ label: `${sev(l.level).name} detections in range`, tab: 'alerts', from: app.range.from, to: app.range.to, query: `level:${l.level}` })} title="Open these detections"><span class="big" style="color:{sev(l.level).color}">{fmtNum(l.n)}</span><span class="lbl">{sev(l.level).name}</span></button>
+        <button class="card click" onclick={() => drill({ label: `${sev(l.level).name} detections in range`, tab: 'alerts', from: shared.range.from, to: shared.range.to, query: `level:${l.level}` })} title="Open these detections"><span class="big" style="color:{sev(l.level).color}">{fmtNum(l.n)}</span><span class="lbl">{sev(l.level).name}</span></button>
       {/each}
       <div class="card" title="Relationships inferred by this tool. Not detections."><span class="big" style="color:var(--link)">{c.analyst_links.length}</span><span class="lbl">analyst-view links</span></div>
     </div>
@@ -64,32 +65,32 @@
       <div class="panel">
         <h3>Top detections</h3>
         <table class="grid small"><tbody>
-          {#each c.top_alerts as t}<tr class="click" onclick={() => drill({ label: t.rule_title, tab: 'alerts', query: `rule_id:"${t.rule_id}"`, from: app.range.from, to: app.range.to })}><td><Sev level={t.level} /></td><td>{t.rule_title}</td><td class="num">{t.n}</td><td class="mut num" title="number of hosts">{t.hosts} host{t.hosts === 1 ? '' : 's'}</td></tr>{/each}
+          {#each c.top_alerts as t}<tr class="click" oncontextmenu={(e) => groupMenu(e, { rule_id: t.rule_id, host: null, source: '', rule_title: t.rule_title, n: t.n })} title="Right-click: mark all of them" onclick={() => drill({ label: t.rule_title, tab: 'alerts', query: `rule_id:"${t.rule_id}"`, from: shared.range.from, to: shared.range.to })}><td><Sev level={t.level} /></td><td>{t.rule_title}</td><td class="num">{t.n}</td><td class="mut num" title="number of hosts">{t.hosts} host{t.hosts === 1 ? '' : 's'}</td></tr>{/each}
         </tbody></table>
       </div>
       <div class="panel">
         <h3>Top hosts</h3>
-        <table class="grid small"><tbody>{#each c.top_hosts as t}<tr class="click" onclick={() => drill({ label: t.host, tab: 'alerts', host: t.host, from: app.range.from, to: app.range.to })}><td><Sev level={t.level} /></td><td class="mono">{t.host}</td><td class="num">{t.n}</td></tr>{/each}</tbody></table>
+        <table class="grid small"><tbody>{#each c.top_hosts as t}<tr class="click" onclick={() => drill({ label: t.host, tab: 'alerts', host: t.host, from: shared.range.from, to: shared.range.to })}><td><Sev level={t.level} /></td><td class="mono">{t.host}</td><td class="num">{t.n}</td></tr>{/each}</tbody></table>
         <h3 style="margin-top:10px">Top users</h3>
-        <table class="grid small"><tbody>{#each c.top_users as t}<tr class="click" onclick={() => drill({ label: t.user, tab: 'alerts', query: `user:"${t.user}"`, from: app.range.from, to: app.range.to })}><td><Sev level={t.level} /></td><td class="mono">{t.user}</td><td class="num">{t.n}</td></tr>{/each}</tbody></table>
+        <table class="grid small"><tbody>{#each c.top_users as t}<tr class="click" onclick={() => drill({ label: t.user, tab: 'alerts', query: `user:"${t.user}"`, from: shared.range.from, to: shared.range.to })}><td><Sev level={t.level} /></td><td class="mono">{t.user}</td><td class="num">{t.n}</td></tr>{/each}</tbody></table>
       </div>
       <div class="panel">
         <h3>Top source IPs (logons)</h3>
-        <table class="grid small"><tbody>{#each c.top_logon_source_ips as t}<tr class="click" onclick={() => drill({ label: t.ip, tab: 'events', query: `ip:"${t.ip}"`, from: app.range.from, to: app.range.to })}><td class="mono">{t.ip}</td><td class="num">{t.n}</td><td class="mut num" title="number of hosts">{t.hosts} host{t.hosts === 1 ? '' : 's'}</td></tr>{/each}</tbody></table>
+        <table class="grid small"><tbody>{#each c.top_logon_source_ips as t}<tr class="click" onclick={() => drill({ label: t.ip, tab: 'events', query: `ip:"${t.ip}"`, from: shared.range.from, to: shared.range.to })}><td class="mono">{t.ip}</td><td class="num">{t.n}</td><td class="mut num" title="number of hosts">{t.hosts} host{t.hosts === 1 ? '' : 's'}</td></tr>{/each}</tbody></table>
         <h3 style="margin-top:10px">IPs in detections</h3>
-        <table class="grid small"><tbody>{#each c.top_alert_ips as t}<tr class="click" onclick={() => drill({ label: t.ip, tab: 'alerts', query: `ip:"${t.ip}"`, from: app.range.from, to: app.range.to })}><td><Sev level={t.level} /></td><td class="mono">{t.ip}</td><td class="num">{t.n}</td></tr>{/each}</tbody></table>
+        <table class="grid small"><tbody>{#each c.top_alert_ips as t}<tr class="click" onclick={() => drill({ label: t.ip, tab: 'alerts', query: `ip:"${t.ip}"`, from: shared.range.from, to: shared.range.to })}><td><Sev level={t.level} /></td><td class="mono">{t.ip}</td><td class="num">{t.n}</td></tr>{/each}</tbody></table>
       </div>
     </div>
     <div class="g2">
       <div class="panel">
         <h3>Lateral movement (Hayabusa detections tagged Lateral Movement)</h3>
         {#if c.lateral_movement_alerts.length === 0}<div class="mut small">None in range.</div>{/if}
-        <table class="grid small"><tbody>{#each c.lateral_movement_alerts.slice(0, 40) as a}<tr class="click" onclick={() => openDetail({ type: 'alert', id: a.id })}><td class="nowrap">{fmtTs(a.ts, app.tz, false)}</td><td class="mono">{a.host}</td><td><Sev level={a.level} /></td><td>{a.rule_title}</td></tr>{/each}</tbody></table>
+        <table class="grid small"><tbody>{#each c.lateral_movement_alerts.slice(0, 40) as a}{@const m = inv.marks[a.id]}<tr class="click" style={m?.phase ? `box-shadow: inset 4px 0 0 ${phaseColor(m.phase, prefs.phases, prefs.theme)}` : ''} onclick={() => openDetail({ type: 'alert', id: a.id })} oncontextmenu={(e) => alertMenu(e, { ...a, mitre_tactics: a.mitre_tactics ?? '["LatMov"]' })} title="Right-click to mark"><td class="nowrap">{fmtTs(a.ts, prefs.tz, false)}</td><td class="mono">{a.host}</td><td><Sev level={a.level} /></td><td>{a.rule_title}</td></tr>{/each}</tbody></table>
       </div>
       <div class="panel">
         <h3>Analyst-view links <span class="analyst">inferred, not detections</span></h3>
         {#if c.analyst_links.length === 0}<div class="mut small">None in range.</div>{/if}
-        <table class="grid small"><tbody>{#each c.analyst_links.slice(0, 40) as l}<tr class="click" onclick={() => openDetail({ type: 'link', ids: [l.id] })}><td class="nowrap">{fmtTs(l.ts, app.tz, false)}</td><td>{l.label}</td><td class="mut">{l.confidence}{l.skew_dependent ? ' ⏱' : ''}</td></tr>{/each}</tbody></table>
+        <table class="grid small"><tbody>{#each c.analyst_links.slice(0, 40) as l}<tr class="click" onclick={() => openDetail({ type: 'link', ids: [l.id] })}><td class="nowrap">{fmtTs(l.ts, prefs.tz, false)}</td><td>{l.label}</td><td class="mut">{l.confidence}{l.skew_dependent ? ' ⏱' : ''}</td></tr>{/each}</tbody></table>
       </div>
     </div>
 
@@ -98,7 +99,7 @@
       {#if data.narrative.length === 0}<div class="empty">No detections at this severity and no key events in range.</div>{/if}
       <ol class="narr">
         {#each data.narrative as s}
-          <li class:link={s.kind === 'link'} class:ev={s.kind === 'event'}>
+          <li class:link={s.kind === 'link'} class:ev={s.kind === 'event'} oncontextmenu={(e) => { const ids = s.refs?.alert_ids ?? []; if (ids.length) { shared.selection = ids.length > 1 ? [...ids] : shared.selection; alertMenu(e, { id: ids[0], ts: s.ts, rule_title: s.text, host: s.host }); } }}>
             <span class="sevbar" style="background:{s.kind === 'link' ? 'var(--link)' : s.kind === 'event' ? 'var(--line2)' : sev(s.level).color}"></span>
             <span class="grow">{s.text}</span>
             <button class="btn small" onclick={() => openSentence(s)} title="Open the event(s) this sentence came from">sources ({(s.refs.alert_ids?.length ?? 0) || (s.refs.uids?.length ?? 0) || (s.refs.link_ids?.length ?? 0)})</button>

@@ -1,10 +1,18 @@
 <script lang="ts">
+  // Detection timeline: every detection per host (or user) over time on a canvas.
+  //  * drag across the chart selects a time range (the global one: every page follows it); drag the selection's
+  //    edges to resize it, drag inside it to move it; the view zooms to the selection so all of it is on screen;
+  //  * Shift + drag (or the middle button) pans, the wheel zooms, + / - / arrow keys too;
+  //  * hover shows a crosshair with the time under the cursor and the detections under it;
+  //  * every lane is reachable (the lane area scrolls; the axis stays on top); all levels are shown by default.
+  // Pointer events are captured: a drag that leaves the chart still ends where the mouse is released.
   import { onMount, untrack } from 'svelte';
   import { scaleUtc, scaleTime } from 'd3-scale';
   import { utcFormat, timeFormat } from 'd3-time-format';
   import { call } from '../lib/api';
-  import { app, drill, openDetail, toast, go } from '../lib/state.svelte';
-  import { SEV, LINK_COLOR, fmtTs, fmtDur, sev, parseJsonArr, sourceLabel } from '../lib/format';
+  import { app, prefs, shared, inv, drill, openDetail, toast, go, setRange, showMenu } from '../lib/state.svelte';
+  import { SEV, LINK_COLOR, fmtTs, fmtDur, sev, parseJsonArr, sourceLabel, parseTs, phaseColor, fmtNum } from '../lib/format';
+  import { alertMenu, markQuery } from '../lib/marking';
 
   interface Props {
     /** 'builtin' = pinned Hayabusa rules, 'custom' = packs / own rules / IOC, '' = all */
@@ -13,140 +21,164 @@
     title?: string;
     note?: string;
   }
-  let { sources = 'builtin', hosts = [], title = 'Hayabusa timeline', note = '' }: Props = $props();
-  let wrap: HTMLDivElement;
-  let canvas: HTMLCanvasElement;
+  let { sources = 'builtin', hosts = [], title = 'Detection timeline', note = '' }: Props = $props();
+  const pageKey = untrack(() => `tl-${sources}`);
+  const pageCfg = untrack(() => shared.pages[pageKey] ?? {});
+  let wrap: HTMLDivElement | undefined = $state();
+  let canvas: HTMLCanvasElement | undefined = $state();
   let width = $state(1000);
-  let minLevel = $state(2);
-  let laneMode = $state<'host' | 'user'>('host');
-  let showKey = $state(true);
-  let showLinks = $state(true);
-  let applyOffsets = $state(true);
+  let viewH = $state(500);
+  let scrollY = $state(0);
+  let minLevel = $state<number>(pageCfg.minLevel ?? 1);
+  let laneMode = $state<'host' | 'user'>(pageCfg.laneMode ?? 'host');
+  let showKey = $state(pageCfg.showKey ?? true);
+  let showLinks = $state(pageCfg.showLinks ?? true);
+  let applyOffsets = $state(pageCfg.applyOffsets ?? true);
+  $effect(() => {
+    const v = { minLevel, laneMode, showKey, showLinks, applyOffsets };
+    untrack(() => {
+      if (JSON.stringify(shared.pages[pageKey] ?? {}) !== JSON.stringify(v)) shared.pages = { ...shared.pages, [pageKey]: v };
+    });
+  });
   let data: any = $state(null);
   let lanes: string[] = $state([]);
   let lo = $state(0);
   let hi = $state(1);
-  let fullLo = 0;
-  let fullHi = 1;
-  let tip: { x: number; y: number; html: string } | null = $state(null);
-  let brush: { a: number; b: number } | null = $state(null);
+  let dataLo = $state(0);
+  let dataHi = $state(1);
+  let tip = $state<{ x: number; y: number; html: string } | null>(null);
+  let hoverPx = $state<number | null>(null);
   let loading = $state(false);
+  let fromText = $state('');
+  let toText = $state('');
 
-  const LEFT = 150, AXIS = 28, DENS = 34, LANE = 24;
-  const height = $derived(AXIS + DENS + Math.max(1, lanes.length) * LANE + 10);
-  const dark = $derived(app.theme === 'dark');
+  const LEFT = 150, AXIS = 30, DENS = 34, LANE = 24, RIGHT = 14;
+  const height = $derived(AXIS + DENS + Math.max(1, lanes.length) * LANE + 12);
+  const dark = $derived(prefs.theme === 'dark');
+  const plotW = $derived(Math.max(50, width - LEFT - RIGHT));
+  const x = (ts: number) => LEFT + ((ts - lo) / (hi - lo)) * plotW;
+  const tsAt = (px: number) => lo + ((px - LEFT) / plotW) * (hi - lo);
+  const laneY = (l: string) => AXIS + DENS + Math.max(0, lanes.indexOf(l)) * LANE + LANE / 2;
+  const off = (host: string) => (applyOffsets && data?.offsets?.[host]) || 0;
 
-  async function fetchRange(from: number | null, to: number | null) {
+  async function fetchView(from: number | null, to: number | null) {
     loading = true;
     try {
-      const d = await call('timeline', { from_ts: from, to_ts: to, min_level: minLevel, lane: laneMode, max_items: 6000, bins: Math.floor(width / 3), sources, hosts });
+      const d = await call('timeline', { from_ts: from, to_ts: to, min_level: minLevel, lane: laneMode, max_items: 20000, bins: Math.max(100, Math.floor(plotW / 3)), sources, hosts });
       data = d;
       if (from === null) {
-        const pad = Math.max(1e6, (d.to_ts - d.from_ts) * 0.02);
-        fullLo = lo = d.from_ts - pad;
-        fullHi = hi = d.to_ts + pad;
-        lanes = d.lanes.map((l: any) => l.lane);
-      } else {
-        for (const l of d.lanes) if (!lanes.includes(l.lane)) lanes = [...lanes, l.lane];
+        dataLo = d.data_min ?? d.from_ts;
+        dataHi = d.data_max ?? d.to_ts;
       }
+      // lanes: every lane that has detections in the view, in severity order; earlier lanes stay
+      const next = d.lanes.map((l: any) => l.lane);
+      lanes = from === null ? next : [...lanes.filter((l) => next.includes(l)), ...next.filter((l: string) => !lanes.includes(l))];
     } catch (e) {
       toast(String(e), 'error');
     }
     loading = false;
   }
 
-  let refetchTimer: ReturnType<typeof setTimeout> | undefined;
-  function scheduleRefetch() {
-    clearTimeout(refetchTimer);
-    refetchTimer = setTimeout(() => fetchRange(Math.floor(lo), Math.ceil(hi)), 250);
+  /** The view shows the selected range (with a margin so its edges can be dragged), or the whole case. */
+  function fitView() {
+    const r = shared.range;
+    if (r.from !== null || r.to !== null) {
+      const a = r.from ?? dataLo, b = r.to ?? dataHi;
+      const pad = Math.max(1e6, (b - a) * 0.06);
+      lo = a - pad;
+      hi = b + pad;
+    } else {
+      const pad = Math.max(1e6, (dataHi - dataLo) * 0.02);
+      lo = dataLo - pad;
+      hi = dataHi + pad;
+    }
+    fetchView(Math.floor(lo), Math.ceil(hi));
   }
 
+  // data span first (whole case), then the view of the current range
+  async function init() {
+    await fetchView(null, null);
+    fitView();
+  }
   $effect(() => {
     void minLevel; void laneMode; void app.dataVersion; void sources; void hosts.join(',');
-    // untrack: the fetch reads the canvas width; a resize (e.g. the detail panel opening) must not reset the zoom
+    untrack(init);
+  });
+  // the global range changed (here or on another page / window): follow it
+  let lastRange = '';
+  $effect(() => {
+    const k = `${shared.range.from}|${shared.range.to}`;
     untrack(() => {
-      lanes = [];
-      fetchRange(null, null);
+      if (k === lastRange) return;
+      lastRange = k;
+      fromText = shared.range.from !== null ? fmtTs(shared.range.from, prefs.tz, false).replace(/ (UTC|[+-]\d\d:\d\d)$/, '') : '';
+      toText = shared.range.to !== null ? fmtTs(shared.range.to, prefs.tz, false).replace(/ (UTC|[+-]\d\d:\d\d)$/, '') : '';
+      if (data) fitView();
     });
   });
 
+  let refetchTimer: ReturnType<typeof setTimeout> | undefined;
+  function scheduleRefetch() {
+    clearTimeout(refetchTimer);
+    refetchTimer = setTimeout(() => fetchView(Math.floor(lo), Math.ceil(hi)), 220);
+  }
+
   onMount(() => {
-    const ro = new ResizeObserver(() => (width = wrap.clientWidth));
-    ro.observe(wrap);
-    width = wrap.clientWidth;
+    const el = wrap!;
+    const ro = new ResizeObserver(() => {
+      width = el.clientWidth;
+      viewH = el.clientHeight;
+    });
+    ro.observe(el);
+    width = el.clientWidth;
+    viewH = el.clientHeight;
     return () => ro.disconnect();
   });
 
-  const x = (ts: number) => LEFT + ((ts - lo) / (hi - lo)) * (width - LEFT - 12);
-  const tsAt = (px: number) => lo + ((px - LEFT) / (width - LEFT - 12)) * (hi - lo);
-  const laneY = (l: string) => AXIS + DENS + Math.max(0, lanes.indexOf(l)) * LANE + LANE / 2;
-  const off = (host: string) => (applyOffsets && data?.offsets?.[host]) || 0;
-
-  type Hit = { x: number; y: number; kind: string; ref: any };
+  type Hit = { x: number; y: number; r: number; kind: string; ref: any };
   let hits: Hit[] = [];
+  // brush (selection being drawn / moved / resized), in px
+  let brush = $state<{ a: number; b: number } | null>(null);
+  const sel = $derived.by(() => {
+    if (brush) return { a: Math.min(brush.a, brush.b), b: Math.max(brush.a, brush.b) };
+    if (shared.range.from === null && shared.range.to === null) return null;
+    return { a: x(shared.range.from ?? dataLo), b: x(shared.range.to ?? dataHi) };
+  });
 
   $effect(() => {
-    // redraw whenever any input changes
-    void width; void height; void data; void lanes; void lo; void hi; void brush; void showKey; void showLinks; void applyOffsets; void dark; void app.tz;
+    void width; void height; void data; void lanes; void lo; void hi; void sel; void showKey; void showLinks; void applyOffsets; void dark; void prefs.tz; void scrollY; void hoverPx; void inv.rev; void Object.keys(inv.marks).length;
     draw();
   });
 
   function draw() {
     if (!canvas || !data) return;
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = width * dpr;
-    canvas.height = height * dpr;
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
     canvas.style.width = width + 'px';
     canvas.style.height = height + 'px';
     const g = canvas.getContext('2d')!;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     const css = getComputedStyle(document.documentElement);
-    const fg = css.getPropertyValue('--fg2').trim(), line = css.getPropertyValue('--line').trim(), mut = css.getPropertyValue('--mut').trim(), panel = css.getPropertyValue('--panel').trim();
+    const fg = css.getPropertyValue('--fg2').trim(), line = css.getPropertyValue('--line').trim(), mut = css.getPropertyValue('--mut').trim(), panel = css.getPropertyValue('--panel').trim(), accent = css.getPropertyValue('--accent').trim();
     g.fillStyle = panel;
     g.fillRect(0, 0, width, height);
     hits = [];
-    // axis
-    const sc = (app.tz === 'utc' ? scaleUtc() : scaleTime()).domain([new Date(lo / 1000), new Date(hi / 1000)]).range([LEFT, width - 12]);
-    const ticks = sc.ticks(Math.max(2, Math.floor((width - LEFT) / 150)));
-    const span = (hi - lo) / 1e6;
-    // label format by visible span, short enough that ticks never overlap
-    const fmt = span < 120 ? '%H:%M:%S.%L' : span < 86400 * 2 ? '%m-%d %H:%M:%S' : span < 86400 * 60 ? '%Y-%m-%d %H:%M' : span < 86400 * 800 ? '%Y-%m-%d' : '%Y-%m';
-    const f = app.tz === 'utc' ? utcFormat(fmt) : timeFormat(fmt);
     g.font = '11px Segoe UI, sans-serif';
     g.textBaseline = 'middle';
-    for (const t of ticks) {
-      const px = sc(t);
-      g.strokeStyle = line;
-      g.beginPath(); g.moveTo(px, AXIS - 4); g.lineTo(px, height); g.stroke();
-      g.fillStyle = fg;
-      g.textAlign = 'center';
-      g.fillText(f(t), px, 12);
-    }
-    g.textAlign = 'left';
-    g.fillStyle = mut;
-    g.fillText(app.tz === 'utc' ? 'UTC' : 'local time', 6, 12);
-    // density strip (raw events)
-    const dens: [number, number][] = data.density ?? [];
-    const maxD = Math.max(1, ...dens.map((d) => d[1]));
-    const bw = dens.length > 1 ? Math.max(1, x(dens[1][0]) - x(dens[0][0])) : 2;
-    g.fillStyle = dark ? '#3d5a80' : '#9fb7d6';
-    for (const [t, n] of dens) {
-      const h = (Math.log1p(n) / Math.log1p(maxD)) * (DENS - 8);
-      g.fillRect(x(t), AXIS + DENS - 4 - h, Math.max(1, bw - 1), h);
-    }
-    g.fillStyle = mut;
-    g.fillText('raw events', 6, AXIS + DENS / 2);
     // lanes
     lanes.forEach((l, i) => {
       const y = AXIS + DENS + i * LANE;
+      if (y + LANE < scrollY + AXIS + DENS - LANE || y > scrollY + viewH + LANE) return;
       g.strokeStyle = line;
       g.beginPath(); g.moveTo(0, y + LANE); g.lineTo(width, y + LANE); g.stroke();
       const lv = data.lanes.find((x: any) => x.lane === l)?.level ?? 0;
       g.fillStyle = sev(lv).color;
       g.fillRect(0, y + 3, 3, LANE - 6);
       g.fillStyle = fg;
+      g.textAlign = 'left';
       g.fillText(l.length > 22 ? l.slice(0, 21) + '…' : l, 8, y + LANE / 2);
-      if (applyOffsets && data.offsets?.[l]) { g.fillStyle = '#ffd58a'; g.fillText('⏱', LEFT - 16, y + LANE / 2); }
+      if (applyOffsets && data.offsets?.[l]) { g.fillStyle = '#d28e05'; g.fillText('⏱', LEFT - 16, y + LANE / 2); }
     });
     // key events (context, not detections)
     if (showKey && laneMode === 'host') {
@@ -154,34 +186,43 @@
       for (const k of data.key_events ?? []) {
         if (!lanes.includes(k.host)) continue;
         const px = x(k.ts + off(k.host)), py = laneY(k.host) + 7;
+        if (px < LEFT - 4 || px > width) continue;
         g.beginPath(); g.moveTo(px, py - 3); g.lineTo(px + 3, py); g.lineTo(px, py + 3); g.lineTo(px - 3, py); g.closePath(); g.fill();
-        hits.push({ x: px, y: py, kind: 'key', ref: k });
+        hits.push({ x: px, y: py, r: 5, kind: 'key', ref: k });
       }
     }
-    // detections
+    // detections: individual markers, or aggregated squares that count every detection of their bin
     if (data.mode === 'items') {
       const items = [...data.items].sort((a: any, b: any) => a.level - b.level);
       for (const it of items) {
-        const px = x(it.ts + off(it.host)), py = laneY(it.lane);
+        const px = x(it.ts + off(it.host)), py = laneY(it.lane) - 2;
         if (px < LEFT - 4 || px > width) continue;
         const r = 2.5 + Math.max(0, it.level - 1) * 0.9;
+        const m = inv.marks[it.id];
+        if (m?.phase) {
+          g.strokeStyle = phaseColor(m.phase, prefs.phases, prefs.theme);
+          g.lineWidth = 2.5;
+          g.beginPath(); g.arc(px, py, r + 3, 0, Math.PI * 2); g.stroke();
+          g.lineWidth = 1;
+        }
         g.fillStyle = sev(it.level).color;
-        g.beginPath(); g.arc(px, py - 2, r, 0, Math.PI * 2); g.fill();
+        g.beginPath(); g.arc(px, py, r, 0, Math.PI * 2); g.fill();
         if (it.is_correlation) { g.strokeStyle = fg; g.lineWidth = 1; g.stroke(); }
-        hits.push({ x: px, y: py - 2, kind: 'alert', ref: it });
+        hits.push({ x: px, y: py, r: Math.max(6, r + 3), kind: 'alert', ref: it });
       }
     } else {
       const w = data.bin_width;
       const rows = [...data.bins].sort((a: any, b: any) => a.level - b.level);
       for (const b of rows) {
         const t = data.from_ts + b.bin * w + w / 2;
-        const px = x(t), py = laneY(b.lane);
+        const px = x(t), py = laneY(b.lane) - 2;
+        if (px < LEFT - 12 || px > width + 12) continue;
         const r = Math.min(LANE / 2 - 2, 2 + Math.log2(1 + b.n));
         g.fillStyle = sev(b.level).color;
-        g.globalAlpha = 0.85;
-        g.fillRect(px - r, py - 2 - r, r * 2, r * 2);
+        g.globalAlpha = 0.88;
+        g.fillRect(px - r, py - r, r * 2, r * 2);
         g.globalAlpha = 1;
-        hits.push({ x: px, y: py - 2, kind: 'bin', ref: { ...b, t0: data.from_ts + b.bin * w, t1: data.from_ts + (b.bin + 1) * w } });
+        hits.push({ x: px, y: py, r: Math.max(6, r + 2), kind: 'bin', ref: { ...b, t0: data.from_ts + b.bin * w, t1: data.from_ts + (b.bin + 1) * w } });
       }
     }
     // analyst-view links between lanes
@@ -192,144 +233,325 @@
       for (const l of data.links ?? []) {
         if (!lanes.includes(l.src_host) || !lanes.includes(l.dst_host)) continue;
         const px = x(l.ts + off(l.src_host)), y1 = laneY(l.src_host), y2 = laneY(l.dst_host);
+        if (px < LEFT || px > width) continue;
         g.beginPath(); g.moveTo(px, y1); g.lineTo(px, y2); g.stroke();
         g.fillStyle = LINK_COLOR;
         const dir = y2 > y1 ? 1 : -1;
         g.beginPath(); g.moveTo(px, y2); g.lineTo(px - 3, y2 - 5 * dir); g.lineTo(px + 3, y2 - 5 * dir); g.closePath(); g.fill();
-        hits.push({ x: px, y: (y1 + y2) / 2, kind: 'link', ref: l });
+        hits.push({ x: px, y: (y1 + y2) / 2, r: 6, kind: 'link', ref: l });
       }
       g.setLineDash([]);
       g.lineWidth = 1;
     }
-    // brush / selection
-    const sel = brush ?? (app.range.from !== null ? { a: x(app.range.from!), b: x(app.range.to!) } : null);
+    // selection (global range) with its handles
     if (sel) {
-      g.fillStyle = dark ? 'rgba(74,163,255,0.18)' : 'rgba(21,101,192,0.15)';
-      g.fillRect(Math.min(sel.a, sel.b), AXIS, Math.abs(sel.b - sel.a), height - AXIS);
-      g.strokeStyle = '#4aa3ff';
-      g.strokeRect(Math.min(sel.a, sel.b), AXIS, Math.abs(sel.b - sel.a), height - AXIS);
+      const a = Math.max(LEFT, sel.a), b = Math.min(width - RIGHT, sel.b);
+      g.fillStyle = dark ? 'rgba(74,163,255,0.16)' : 'rgba(21,101,192,0.13)';
+      g.fillRect(a, 0, Math.max(1, b - a), height);
+      g.strokeStyle = accent;
+      g.lineWidth = 2;
+      for (const e of [sel.a, sel.b]) {
+        if (e < LEFT || e > width - RIGHT) continue;
+        g.beginPath(); g.moveTo(e, 0); g.lineTo(e, height); g.stroke();
+      }
+      g.lineWidth = 1;
+    }
+    // crosshair
+    if (hoverPx !== null && !dragState) {
+      g.strokeStyle = mut;
+      g.setLineDash([2, 3]);
+      g.beginPath(); g.moveTo(hoverPx, scrollY + AXIS); g.lineTo(hoverPx, height); g.stroke();
+      g.setLineDash([]);
+    }
+    // axis + density strip on top of the visible area (they stay while the lanes scroll)
+    const top = scrollY;
+    g.fillStyle = panel;
+    g.fillRect(0, top, width, AXIS + DENS);
+    g.strokeStyle = line;
+    g.beginPath(); g.moveTo(0, top + AXIS + DENS); g.lineTo(width, top + AXIS + DENS); g.stroke();
+    const sc = (prefs.tz === 'utc' ? scaleUtc() : scaleTime()).domain([new Date(lo / 1000), new Date(hi / 1000)]).range([LEFT, LEFT + plotW]);
+    const ticks = sc.ticks(Math.max(2, Math.floor(plotW / 150)));
+    const span = (hi - lo) / 1e6;
+    const fmt = span < 120 ? '%H:%M:%S.%L' : span < 86400 * 2 ? '%m-%d %H:%M:%S' : span < 86400 * 60 ? '%Y-%m-%d %H:%M' : span < 86400 * 800 ? '%Y-%m-%d' : '%Y-%m';
+    const f = prefs.tz === 'utc' ? utcFormat(fmt) : timeFormat(fmt);
+    for (const t of ticks) {
+      const px = sc(t);
+      g.strokeStyle = line;
+      g.beginPath(); g.moveTo(px, top + AXIS - 6); g.lineTo(px, top + AXIS); g.stroke();
+      g.fillStyle = fg;
+      g.textAlign = 'center';
+      g.fillText(f(t), px, top + 13);
+    }
+    g.textAlign = 'left';
+    g.fillStyle = mut;
+    g.fillText(prefs.tz === 'utc' ? 'UTC' : 'local time', 6, top + 13);
+    const dens: [number, number][] = data.density ?? [];
+    const maxD = Math.max(1, ...dens.map((d) => d[1]));
+    const bw = dens.length > 1 ? Math.max(1, x(dens[1][0]) - x(dens[0][0])) : 2;
+    g.fillStyle = dark ? '#3d5a80' : '#9fb7d6';
+    for (const [t, n] of dens) {
+      const h = (Math.log1p(n) / Math.log1p(maxD)) * (DENS - 8);
+      const px = x(t);
+      if (px < LEFT - bw || px > width) continue;
+      g.fillRect(px, top + AXIS + DENS - 4 - h, Math.max(1, bw - 1), h);
+    }
+    g.fillStyle = mut;
+    g.fillText('raw events', 6, top + AXIS + DENS / 2);
+    if (sel) {
+      const a = Math.max(LEFT, sel.a), b = Math.min(width - RIGHT, sel.b);
+      g.fillStyle = dark ? 'rgba(74,163,255,0.16)' : 'rgba(21,101,192,0.13)';
+      g.fillRect(a, top, Math.max(1, b - a), AXIS + DENS);
+      // handles
+      g.fillStyle = accent;
+      for (const e of [sel.a, sel.b]) if (e >= LEFT && e <= width - RIGHT) g.fillRect(e - 3, top + AXIS - 4, 6, DENS);
+    }
+    if (hoverPx !== null) {
+      const label = fmtTs(tsAt(hoverPx), prefs.tz, span < 600);
+      const tw = g.measureText(label).width + 10;
+      const lx = Math.min(Math.max(hoverPx - tw / 2, LEFT), width - tw - 2);
+      g.fillStyle = dark ? '#243045' : '#eaf0f8';
+      g.fillRect(lx, top + 2, tw, 18);
+      g.fillStyle = fg;
+      g.fillText(label, lx + 5, top + 11);
     }
     // test hook: marker positions for the GUI test (read-only)
-    (window as any).__socTimeline = { hits: hits.map((h) => ({ x: h.x, y: h.y, kind: h.kind, id: h.ref.id ?? h.ref.uid })), lanes: [...lanes], mode: data.mode };
+    (window as any).__socTimeline = { hits: hits.map((h) => ({ x: h.x, y: h.y, kind: h.kind, id: h.ref.id ?? h.ref.uid })), lanes: [...lanes], mode: data.mode, lo, hi, scrollY, plotLeft: LEFT, plotW, total: data.total };
   }
 
-  // interaction: wheel zoom, drag pan, shift+drag brush
-  let drag: { x0: number; lo0: number; hi0: number; shift: boolean; moved: boolean } | null = null;
-  function wheel(e: WheelEvent) {
+  // ---------- pointer
+  type DS = { mode: 'new' | 'move' | 'a' | 'b' | 'pan'; x0: number; y0: number; lo0: number; hi0: number; a0: number; b0: number; moved: boolean };
+  let dragState: DS | null = null;
+  const pt = (e: PointerEvent | MouseEvent) => {
+    const r = canvas!.getBoundingClientRect();
+    return { px: e.clientX - r.left, py: e.clientY - r.top };
+  };
+  function hitAt(px: number, py: number): Hit | null {
+    let best: Hit | null = null;
+    let bd = Infinity;
+    for (const h of hits) {
+      const d = Math.hypot(h.x - px, h.y - py);
+      if (d <= h.r && d < bd) { bd = d; best = h; }
+    }
+    return best;
+  }
+  function down(e: PointerEvent) {
+    if (!canvas || (e.button !== 0 && e.button !== 1)) return;
+    canvas.setPointerCapture(e.pointerId);
+    const { px, py } = pt(e);
+    const s = sel;
+    let mode: DS['mode'] = 'new';
+    if (e.shiftKey || e.button === 1) mode = 'pan';
+    else if (s && Math.abs(px - s.a) <= 7) mode = 'a';
+    else if (s && Math.abs(px - s.b) <= 7) mode = 'b';
+    else if (s && px > s.a && px < s.b && !hitAt(px, py)) mode = 'move';
+    dragState = { mode, x0: px, y0: py, lo0: lo, hi0: hi, a0: s?.a ?? px, b0: s?.b ?? px, moved: false };
+    tip = null;
     e.preventDefault();
-    const rect = canvas.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    if (px < LEFT) return;
-    const t = tsAt(px);
-    const k = e.deltaY < 0 ? 0.8 : 1.25;
-    let nlo = t - (t - lo) * k, nhi = t + (hi - t) * k;
-    if (nhi - nlo < 1000) return; // 1 ms minimum span
-    lo = nlo; hi = nhi;
-    scheduleRefetch();
   }
-  function down(e: MouseEvent) {
-    const rect = canvas.getBoundingClientRect();
-    drag = { x0: e.clientX - rect.left, lo0: lo, hi0: hi, shift: e.shiftKey, moved: false };
-    if (e.shiftKey) brush = { a: drag.x0, b: drag.x0 };
-  }
-  function move(e: MouseEvent) {
-    const rect = canvas.getBoundingClientRect();
-    const px = e.clientX - rect.left, py = e.clientY - rect.top;
-    if (drag) {
-      if (Math.abs(px - drag.x0) > 3) drag.moved = true;
-      if (drag.shift) brush = { a: drag.x0, b: px };
-      else {
-        const dt = ((px - drag.x0) / (width - LEFT - 12)) * (drag.hi0 - drag.lo0);
-        lo = drag.lo0 - dt; hi = drag.hi0 - dt;
+  function move(e: PointerEvent) {
+    if (!canvas) return;
+    const { px, py } = pt(e);
+    const d = dragState;
+    if (d) {
+      if (Math.abs(px - d.x0) > 3) d.moved = true;
+      if (!d.moved) return;
+      const cx = Math.min(Math.max(px, LEFT), LEFT + plotW);
+      if (d.mode === 'pan') {
+        const dt = ((px - d.x0) / plotW) * (d.hi0 - d.lo0);
+        lo = d.lo0 - dt;
+        hi = d.hi0 - dt;
+      } else if (d.mode === 'new') brush = { a: Math.min(Math.max(d.x0, LEFT), LEFT + plotW), b: cx };
+      else if (d.mode === 'a') brush = { a: cx, b: d.b0 };
+      else if (d.mode === 'b') brush = { a: d.a0, b: cx };
+      else if (d.mode === 'move') {
+        const dx = px - d.x0;
+        brush = { a: d.a0 + dx, b: d.b0 + dx };
       }
+      hoverPx = cx;
+      return;
+    }
+    hoverPx = px >= LEFT && px <= LEFT + plotW ? px : null;
+    const s = sel;
+    const h = hitAt(px, py);
+    canvas.style.cursor = h ? 'pointer' : s && (Math.abs(px - s.a) <= 7 || Math.abs(px - s.b) <= 7) ? 'ew-resize' : s && px > s.a && px < s.b ? 'grab' : px > LEFT ? 'crosshair' : 'default';
+    if (!h) {
       tip = null;
       return;
     }
-    let best: Hit | null = null, bd = 64;
-    for (const h of hits) {
-      const d = (h.x - px) ** 2 + (h.y - py) ** 2;
-      if (d < bd) { bd = d; best = h; }
-    }
-    canvas.style.cursor = best ? 'pointer' : px > LEFT ? 'grab' : 'default';
-    if (!best) { tip = null; return; }
-    const r = best.ref;
-    let html = '';
-    const stack = best.kind === 'alert' ? overlapping(best) : [];
-    if (stack.length > 1) html = `<b>${stack.length} detections overlap here</b><br>${fmtTs(Math.min(...stack.map((h) => h.ref.ts)), app.tz)} → ${fmtTs(Math.max(...stack.map((h) => h.ref.ts)), app.tz)}<br>highest: ${sev(Math.max(...stack.map((h) => h.ref.level))).name}<br>${[...new Set(stack.map((h) => esc(h.ref.rule_title)))].slice(0, 4).join('<br>')}<br><i>click: list them · scroll to zoom in</i>`;
-    else if (best.kind === 'alert') html = `<b>${esc(r.rule_title)}</b><br>${r.source && r.source !== 'hayabusa' ? `caught by: ${esc(sourceLabel(r.source, r.source_name))}<br>` : ''}${sev(r.level).name} · ${esc(r.host)}<br>${fmtTs(r.ts, app.tz)}<br>${esc(r.channel)} ${r.event_id}${r.is_correlation ? ' · correlation' : ''}<br><span class="mut">${parseJsonArr(r.mitre_tags).join(' ')}</span><br><i>click: open detection</i>`;
-    else if (best.kind === 'bin') html = `<b>${r.n} detection(s)</b> (${sev(r.level).name}) on ${esc(r.lane)}<br>${fmtTs(r.t0, app.tz, false)} → ${fmtTs(r.t1, app.tz, false)}<br>e.g. ${esc(r.sample)}<br><i>click: list them · zoom in for single markers</i>`;
-    else if (best.kind === 'link') html = `<span style="color:${LINK_COLOR}">analyst-view link</span> (${r.confidence})<br><b>${esc(r.label)}</b><br>${fmtTs(r.ts, app.tz)}${r.skew_dependent ? '<br>⚠ depends on uncorrected clocks' : ''}<br><i>click: show condition and evidence</i>`;
-    else html = `<b>${esc(r.kind.replace(/_/g, ' '))}</b> (event, no detection implied)<br>${esc(r.host)} · ${r.event_id}<br>${fmtTs(r.ts, app.tz)}<br>${esc(r.user ?? '')} ${esc(r.ip ?? '')}`;
-    tip = { x: e.clientX + 14, y: e.clientY + 10, html };
+    tip = { x: e.clientX, y: e.clientY, html: tipHtml(h) };
   }
-  function up(e: MouseEvent) {
-    if (!drag) return;
-    const d = drag;
-    drag = null;
-    if (d.shift && brush && Math.abs(brush.b - brush.a) > 4) {
+  function up(e: PointerEvent) {
+    const d = dragState;
+    dragState = null;
+    if (!d) return;
+    const { px, py } = pt(e);
+    if (d.mode === 'pan') {
+      if (d.moved) scheduleRefetch();
+      return;
+    }
+    if (d.moved && brush) {
       const a = tsAt(Math.min(brush.a, brush.b)), b = tsAt(Math.max(brush.a, brush.b));
-      app.range = { from: Math.floor(a), to: Math.ceil(b) };
       brush = null;
-      toast(`Selected ${fmtTs(a, app.tz, false)} → ${fmtTs(b, app.tz, false)} (${fmtDur(b - a)}). Open Attack summary to see what happened in it.`, 'info');
+      if (Math.abs(x(b) - x(a)) >= 3) {
+        setRange(a, b, '');
+        toast(`Time range: ${fmtTs(a, prefs.tz, false)} → ${fmtTs(b, prefs.tz, false)} (${fmtDur(b - a)}). Every page now shows this range.`, 'info');
+      }
       return;
     }
     brush = null;
-    tip = null; // the layout may change after a click (detail panel); do not leave a stale tooltip
-    if (d.moved) { scheduleRefetch(); return; }
-    // click
-    const rect = canvas.getBoundingClientRect();
-    const px = e.clientX - rect.left, py = e.clientY - rect.top;
-    let best: Hit | null = null, bd = 64;
-    for (const h of hits) {
-      const dd = (h.x - px) ** 2 + (h.y - py) ** 2;
-      if (dd < bd) { bd = dd; best = h; }
-    }
-    if (!best) return;
-    const r = best.ref;
-    const stack = best.kind === 'alert' ? overlapping(best) : [];
-    if (stack.length > 1) drill({ label: `${stack.length} overlapping detections on the timeline`, tab: 'alerts', alertIds: stack.map((h) => h.ref.id) });
-    else if (best.kind === 'alert') openDetail({ type: 'alert', id: r.id });
-    else if (best.kind === 'link') openDetail({ type: 'link', ids: [r.id] });
-    else if (best.kind === 'key') openDetail({ type: 'event', uid: r.uid });
-    else if (best.kind === 'bin') drill({ label: `${r.n} detections on ${r.lane}`, tab: 'alerts', query: laneMode === 'host' ? `host:"${r.lane}"` : `user:"${r.lane}"`, from: Math.floor(r.t0), to: Math.ceil(r.t1) });
+    if (!d.moved) click(px, py, e);
   }
-  /** Alert markers drawn within 4 px of the given one (they cannot be told apart by clicking). */
-  function overlapping(h: Hit): Hit[] {
-    return hits.filter((o) => o.kind === 'alert' && Math.abs(o.x - h.x) <= 4 && Math.abs(o.y - h.y) <= 4);
+  function cancel() {
+    // the pointer was lost (window switch): a selection being drawn is dropped, a pan keeps its place
+    if (dragState?.mode === 'pan') scheduleRefetch();
+    dragState = null;
+    brush = null;
+  }
+  function click(px: number, py: number, e: PointerEvent) {
+    const h = hitAt(px, py);
+    if (!h) return;
+    const r = h.ref;
+    const stack = h.kind === 'alert' ? hits.filter((o) => o.kind === 'alert' && Math.abs(o.x - h.x) <= 4 && Math.abs(o.y - h.y) <= 4) : [];
+    if (stack.length > 1) drill({ label: `${stack.length} overlapping detections on the timeline`, tab: 'alerts', alertIds: stack.map((s) => s.ref.id) });
+    else if (h.kind === 'alert') openDetail({ type: 'alert', id: r.id });
+    else if (h.kind === 'link') openDetail({ type: 'link', ids: [r.id] });
+    else if (h.kind === 'key') openDetail({ type: 'event', uid: r.uid });
+    else if (h.kind === 'bin') drill({ label: `${r.n} detections on ${r.lane}`, tab: 'alerts', host: laneMode === 'host' ? r.lane : undefined, query: laneMode === 'user' ? `"${r.lane}"` : '', from: Math.floor(r.t0), to: Math.ceil(r.t1) });
+    void e;
+  }
+  function context(e: MouseEvent) {
+    const { px, py } = pt(e);
+    const h = hitAt(px, py);
+    if (!h) return;
+    if (h.kind === 'alert') {
+      alertMenu(e, { id: h.ref.id, ts: h.ref.ts, rule_title: h.ref.rule_title, host: h.ref.host, mitre_tactics: h.ref.mitre_tactics });
+    } else if (h.kind === 'bin') {
+      const r = h.ref;
+      const request = { query: laneMode === 'user' ? `"${r.lane}"` : '', lang: 'kql', filters: laneMode === 'host' ? [{ field: 'Host', op: 'is', value: r.lane, negate: false }, { field: 'Level', op: 'is', value: SEV[r.level].name, negate: false }] : [], from_ts: Math.floor(r.t0), to_ts: Math.ceil(r.t1) };
+      showMenu(e, [
+        { label: `Show these ${fmtNum(r.n)} detections on the Search page`, action: () => click(px, py, e as PointerEvent) },
+        { label: 'Select this period as the time range', action: () => setRange(r.t0, r.t1) },
+        { label: `Add all ${fmtNum(r.n)} to the timeline`, action: () => markQuery(request, { timeline: 'add' }, `${r.n} detections added to the timeline`) },
+        { label: 'Mark all as phase', children: prefs.phases.map((p) => ({ label: p.name, swatch: phaseColor(p.name, prefs.phases, prefs.theme), action: () => markQuery(request, { phase: p.name }, `${r.n} detections marked as ${p.name}`) })) },
+      ], `${fmtNum(r.n)} ${sev(r.level).name} detections on ${r.lane}`);
+    }
+  }
+  function tipHtml(best: Hit): string {
+    const r = best.ref;
+    const stack = best.kind === 'alert' ? hits.filter((o) => o.kind === 'alert' && Math.abs(o.x - best.x) <= 4 && Math.abs(o.y - best.y) <= 4) : [];
+    if (stack.length > 1) return `<b>${stack.length} detections overlap here</b><br>${fmtTs(Math.min(...stack.map((h) => h.ref.ts)), prefs.tz)} → ${fmtTs(Math.max(...stack.map((h) => h.ref.ts)), prefs.tz)}<br>highest: ${sev(Math.max(...stack.map((h) => h.ref.level))).name}<br>${[...new Set(stack.map((h) => esc(h.ref.rule_title)))].slice(0, 4).join('<br>')}<br><i>click: list them · wheel: zoom in</i>`;
+    if (best.kind === 'alert') {
+      const m = inv.marks[r.id];
+      return `<b>${esc(r.rule_title)}</b><br>${r.source && r.source !== 'hayabusa' ? `caught by: ${esc(sourceLabel(r.source, r.source_name))}<br>` : ''}${sev(r.level).name} · ${esc(r.host)}<br>${fmtTs(r.ts, prefs.tz)}<br>${esc(r.channel)} ${r.event_id}${r.is_correlation ? ' · correlation' : ''}<br><span class="mut">${esc(parseJsonArr(r.mitre_tactics).join(' '))} ${esc(parseJsonArr(r.mitre_tags).join(' '))}</span>${m?.phase ? `<br>marked: <b>${esc(m.phase)}</b>` : ''}<br><i>click: open · right-click: mark</i>`;
+    }
+    if (best.kind === 'bin') return `<b>${fmtNum(r.n)} detection(s)</b> (${sev(r.level).name}) on ${esc(r.lane)}<br>${fmtTs(r.t0, prefs.tz, false)} → ${fmtTs(r.t1, prefs.tz, false)}<br>e.g. ${esc(r.sample)}<br><i>click: list them · right-click: mark them · wheel: zoom in for single markers</i>`;
+    if (best.kind === 'link') return `<span style="color:${LINK_COLOR}">analyst-view link</span> (${r.confidence})<br><b>${esc(r.label)}</b><br>${fmtTs(r.ts, prefs.tz)}${r.skew_dependent ? '<br>⚠ depends on uncorrected clocks' : ''}<br><i>click: show condition and evidence</i>`;
+    return `<b>${esc(r.kind.replace(/_/g, ' '))}</b> (event, no detection implied)<br>${esc(r.host)} · ${r.event_id}<br>${fmtTs(r.ts, prefs.tz)}<br>${esc(r.user ?? '')} ${esc(r.ip ?? '')}`;
   }
   function esc(s: string) { return String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!); }
-  function reset() { lo = fullLo; hi = fullHi; scheduleRefetch(); }
-  function zoomSel() { if (app.range.from === null) return; lo = app.range.from; hi = app.range.to!; scheduleRefetch(); }
+  function zoomAt(px: number, k: number) {
+    const t = tsAt(px);
+    const nlo = t - (t - lo) * k, nhi = t + (hi - t) * k;
+    if (nhi - nlo < 1000) return;
+    lo = nlo;
+    hi = nhi;
+    scheduleRefetch();
+  }
+  function wheel(e: WheelEvent) {
+    e.preventDefault();
+    const { px } = pt(e);
+    zoomAt(Math.max(px, LEFT), e.deltaY < 0 ? 0.8 : 1.25);
+  }
+  function keys(e: KeyboardEvent) {
+    const mid = LEFT + plotW / 2;
+    if (e.key === '+' || e.key === '=') { zoomAt(mid, 0.7); e.preventDefault(); }
+    else if (e.key === '-') { zoomAt(mid, 1.4); e.preventDefault(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const dt = (hi - lo) * 0.15 * (e.key === 'ArrowLeft' ? -1 : 1);
+      lo += dt; hi += dt;
+      scheduleRefetch();
+      e.preventDefault();
+    } else if (e.key === 'Escape' && dragState) { cancel(); e.stopPropagation(); }
+  }
+  $effect(() => {
+    const el = canvas;
+    if (!el) return;
+    el.addEventListener('wheel', wheel, { passive: false });
+    return () => el.removeEventListener('wheel', wheel);
+  });
+  function preset(len: number | null) {
+    if (len === null) return setRange(null, null);
+    setRange(dataHi + 1 - len, dataHi + 1, '');
+  }
+  function applyTyped() {
+    const a = fromText.trim() ? parseTs(fromText, prefs.tz) : null;
+    const b = toText.trim() ? parseTs(toText, prefs.tz) : null;
+    if ((fromText.trim() && a === null) || (toText.trim() && b === null)) return toast('Write times as YYYY-MM-DD HH:MM[:SS]', 'error');
+    if (a !== null && b !== null && b <= a) return toast('The end must be after the start', 'error');
+    setRange(a, b === null ? null : b + 999_999, '');
+  }
+  function resetView() {
+    setRange(null, null);
+    fitView();
+  }
+  const tipPos = $derived(tip ? { left: Math.min(tip.x + 14, window.innerWidth - 470), top: tip.y + 220 > window.innerHeight ? Math.max(4, tip.y - 200) : tip.y + 12 } : null);
 </script>
 
-<div class="col">
+<div class="col tlv">
   <div class="row toolbar">
     <h2>{title}</h2>
     <label class="inline" title="Hide detections below this severity">Min severity
-      <select bind:value={minLevel}>{#each [1, 2, 3, 4, 5] as n}<option value={n}>{SEV[n].name}</option>{/each}</select></label>
+      <select bind:value={minLevel}>{#each [1, 2, 3, 4, 5] as n}<option value={n}>{SEV[n].name}{n === 1 ? ' (all)' : ''}</option>{/each}</select></label>
     <label class="inline" title="One row per endpoint or per user">Rows
       <select bind:value={laneMode}><option value="host">per host</option><option value="user">per user</option></select></label>
     <label class="inline" title="Grey diamonds: service installs, log clears, account changes, explicit credentials (events, not detections)"><input type="checkbox" bind:checked={showKey} /> key events</label>
-    <label class="inline" title="Dashed purple: relationships between hosts inferred by this tool (analyst-view links)"><input type="checkbox" bind:checked={showLinks} /> analyst-view links</label>
-    <label class="inline" title="Shift markers by the per-host clock offsets set on the Case page"><input type="checkbox" bind:checked={applyOffsets} /> apply clock offsets</label>
+    <label class="inline" title="Dashed purple: relationships between hosts inferred by this tool (analyst-view links)"><input type="checkbox" bind:checked={showLinks} /> links</label>
+    <label class="inline" title="Shift markers by the per-host clock offsets set on the Cases page"><input type="checkbox" bind:checked={applyOffsets} /> clock offsets</label>
     <div class="spacer"></div>
     {#if loading}<span class="mut small">loading…</span>{/if}
-    <button class="btn small" onclick={reset} title="Show the whole case">Reset zoom</button>
-    <button class="btn small" disabled={app.range.from === null} onclick={zoomSel} title="Zoom to the selected range">Zoom to selection</button>
-    <button class="btn small primary" disabled={app.range.from === null} onclick={() => go('summary')} title="What happened in the selected range">Summarise selection</button>
-    <button class="btn small" disabled={app.range.from === null} onclick={() => drill({ label: 'Selected time range', tab: 'alerts', from: app.range.from, to: app.range.to })}>Search selection</button>
+    <button class="btn small" onclick={() => zoomAt(LEFT + plotW / 2, 0.6)} title="Zoom in [+]" aria-label="Zoom in">＋</button>
+    <button class="btn small" onclick={() => zoomAt(LEFT + plotW / 2, 1.6)} title="Zoom out [-]" aria-label="Zoom out">－</button>
+    <button class="btn small" onclick={resetView} title="Whole case, no time range">Reset</button>
+    <button class="btn small primary" disabled={shared.range.from === null && shared.range.to === null} onclick={() => go('summary')} title="What happened in the selected range">Summarise</button>
+    <button class="btn small" disabled={shared.range.from === null && shared.range.to === null} onclick={() => drill({ label: 'Selected time range', tab: 'alerts', from: shared.range.from, to: shared.range.to })}>Search range</button>
+  </div>
+  <div class="row toolbar small">
+    <span class="mut">Range</span>
+    <div class="seg" role="group" aria-label="Presets">
+      {#each [[3600e6, 'Last 1h'], [86400e6, 'Last 24h'], [7 * 86400e6, 'Last 7d']] as [len, l]}<button onclick={() => preset(len as number)} title="The last {String(l).slice(5)} of the data (up to the last detection)">{l}</button>{/each}
+      <button onclick={() => preset(null)} title="The whole case">All</button>
+    </div>
+    <label class="inline">Start <input class="mono t" bind:value={fromText} placeholder="YYYY-MM-DD HH:MM:SS" onkeydown={(e) => e.key === 'Enter' && applyTyped()} aria-label="Range start" /></label>
+    <label class="inline">End <input class="mono t" bind:value={toText} placeholder="YYYY-MM-DD HH:MM:SS" onkeydown={(e) => e.key === 'Enter' && applyTyped()} aria-label="Range end" /></label>
+    <button class="btn small" onclick={applyTyped}>Apply</button>
+    <span class="mut">({prefs.tz === 'utc' ? 'UTC' : 'local time'})</span>
+    <div class="spacer"></div>
+    <span class="mut">Drag: select a range · drag its edges: resize · drag inside: move · Shift+drag: pan · wheel: zoom</span>
   </div>
   {#if note}<div class="small" style="color:var(--fg2)">{note}</div>{/if}
-  <div class="mut small">Scroll to zoom · drag to pan · <b>Shift + drag</b> to select a time range · click a marker to open it. {#if data}{data.total.toLocaleString()} detections in view ({data.mode === 'items' ? 'individual markers' : 'aggregated squares; zoom in for markers'}).{/if}</div>
-  <div class="tl" bind:this={wrap}>
-    <canvas bind:this={canvas} onwheel={wheel} onmousedown={down} onmousemove={move} onmouseup={up} onmouseleave={() => { tip = null; if (drag && !drag.shift) drag = null; }} aria-label="Timeline of detections per {laneMode}. Use the search view for a keyboard-accessible list."></canvas>
+  <div class="mut small status" data-testid="tl-status">
+    {#if data}{fmtNum(data.total)} detection{data.total === 1 ? '' : 's'} in view on {lanes.length} {laneMode === 'host' ? 'host' : 'user'}{lanes.length === 1 ? '' : 's'}, all shown{data.mode === 'items' ? ' as individual markers' : ' (aggregated: each square counts every detection of its period; zoom in for single markers)'}.{#if minLevel > 1} Below {SEV[minLevel].name} hidden.{/if}{/if}
   </div>
-  {#if data && lanes.length === 0}<div class="empty">{sources === 'custom' ? 'No detections from your Sigma rules, community packs or IOC lists at this severity. Add rule folders or packs on the Case page before the analysis.' : 'No detections at this severity.'}</div>{/if}
+  <div class="tl" bind:this={wrap} onscroll={() => (scrollY = wrap?.scrollTop ?? 0)}>
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+    <canvas bind:this={canvas} tabindex="0" onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} onlostpointercapture={() => { if (dragState) cancel(); }}
+      onpointerleave={() => { if (!dragState) { tip = null; hoverPx = null; } }} oncontextmenu={(e) => { e.preventDefault(); context(e); }} onkeydown={keys}
+      aria-label="Timeline of detections per {laneMode}. Drag to select a time range; the Search page lists the same detections with the keyboard."></canvas>
+  </div>
+  {#if data && lanes.length === 0}<div class="empty">{sources === 'custom' ? 'No detections from your Sigma rules, community packs or IOC lists at this severity. Add rule folders or packs on the Cases page before the analysis.' : 'No detections at this severity in this period.'}</div>{/if}
 </div>
-{#if tip}<div class="tooltip" style="left:{tip.x}px;top:{tip.y}px">{@html tip.html}</div>{/if}
+{#if tip && tipPos}<div class="tooltip" style="left:{tipPos.left}px;top:{tipPos.top}px">{@html tip.html}</div>{/if}
 
 <style>
-  .toolbar { gap: 12px; }
-  .tl { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; user-select: none; }
-  canvas { display: block; }
+  .tlv { min-height: 0; }
+  .toolbar { gap: 10px; }
+  .seg { display: inline-flex; border: 1px solid var(--line2); border-radius: var(--radius); overflow: hidden; }
+  .seg button { background: var(--panel2); border: 0; padding: 2px 9px; cursor: pointer; font-size: 12px; }
+  .seg button + button { border-left: 1px solid var(--line2); }
+  .seg button:hover { background: var(--hover); }
+  .t { width: 160px; }
+  .tl { flex: 1; min-height: 120px; border: 1px solid var(--line); border-radius: var(--radius); overflow-y: auto; overflow-x: hidden; user-select: none; }
+  canvas { display: block; touch-action: none; outline: none; }
+  canvas:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
+  .status { min-height: 18px; }
 </style>

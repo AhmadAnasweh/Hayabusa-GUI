@@ -1,10 +1,11 @@
 <script lang="ts">
   import { call } from '../lib/api';
-  import { app, drill, openDetail, toast, useTab, addFilter, go } from '../lib/state.svelte';
+  import { app, drill, openDetail, toast, useTab, addFilter, go, prefs } from '../lib/state.svelte';
   import { fmtTs, parseJsonArr, sev, fmtDur, tacticName } from '../lib/format';
   import Sev from './Sev.svelte';
   import JsonTree from './JsonTree.svelte';
   import Annotate from './Annotate.svelte';
+  import AlertMarks from './AlertMarks.svelte';
 
   // the detail panel of the tab it is in
   const tab = useTab()!;
@@ -89,7 +90,7 @@
       {@const a = data.alert}
       {@const r = data.rule}
       <div class="row"><Sev level={a.level_num} /><b class="grow">{a.rule_title}</b></div>
-      <div class="mut small" style="margin:4px 0 10px">{fmtTs(a.ts, app.tz)} · {a.host} {a.computer && a.computer !== a.host ? `(${a.computer})` : ''}</div>
+      <div class="mut small" style="margin:4px 0 10px">{fmtTs(a.ts, prefs.tz)} · {a.host} {a.computer && a.computer !== a.host ? `(${a.computer})` : ''}</div>
       {#if a.is_correlation}
         <div class="banner" style="margin-bottom:8px">Hayabusa correlation rule. It has no single source record; it fired over several events (Hayabusa reports the start of the window). Candidate contributing detections are listed below. They are Hayabusa detections of the referenced rules, filtered by this tool to the correlation's time window and group-by values.</div>
       {/if}
@@ -152,7 +153,7 @@
         <h3 style="margin-top:12px">Candidate contributing detections ({data.correlation_candidates.length})</h3>
         <table class="grid small"><tbody>
           {#each data.correlation_candidates as c}
-            <tr class="click" onclick={() => openDetail({ type: 'alert', id: c.alert_ref })}><td>{fmtTs(c.ts, app.tz)}</td><td>{c.host}</td><td>{c.rule_title}</td><td>{c.event_id} #{c.record_id}</td></tr>
+            <tr class="click" onclick={() => openDetail({ type: 'alert', id: c.alert_ref })}><td>{fmtTs(c.ts, prefs.tz)}</td><td>{c.host}</td><td>{c.rule_title}</td><td>{c.event_id} #{c.record_id}</td></tr>
           {/each}
         </tbody></table>
         <button class="btn small" style="margin-top:4px" onclick={() => drill({ label: `Events behind correlation "${a.rule_title}"`, tab: 'events', uids: data.correlation_candidates.map((c: any) => c.uid).filter((u: number) => u) })}>Open these raw events in search</button>
@@ -173,12 +174,12 @@
       {:else if !a.is_correlation}
         <div class="banner err small">The raw event for this detection was not found in the index.</div>
       {/if}
-      <Annotate kind="alert" id={a.id} current={data.annotation} />
+      <AlertMarks row={a} />
     {:else if data && data.__for === tab.detail && tab.detail?.type === 'event'}
       {@const ev = data.event}
       {#if ev}
         <div class="row"><b class="grow">{ev.channel} · Event ID {ev.event_id}</b></div>
-        <div class="mut small" style="margin:4px 0 10px">{fmtTs(ev.ts, app.tz)} · {ev.host} · record {ev.record_id}</div>
+        <div class="mut small" style="margin:4px 0 10px">{fmtTs(ev.ts, prefs.tz)} · {ev.host} · record {ev.record_id}</div>
         <h3>Detections on this event ({data.alerts.length})</h3>
         {#if data.alerts.length === 0}<div class="mut small">No Hayabusa rule fired on this event.</div>{/if}
         {#each data.alerts as al}
@@ -205,7 +206,7 @@
         <div class="row"><span class="chip">{e.kind}</span><b class="grow mono">{e.label}</b>{#if e.max_level}<Sev level={e.max_level} />{/if}</div>
         <div class="kv small" style="margin-top:8px">
           <div>Key</div><div class="mono">{e.key}</div>
-          <div>Seen</div><div>{fmtTs(e.first_ts, app.tz)} → {fmtTs(e.last_ts, app.tz)}</div>
+          <div>Seen</div><div>{fmtTs(e.first_ts, prefs.tz)} → {fmtTs(e.last_ts, prefs.tz)}</div>
           <div>Events</div><div>{e.count}</div>
           <div>Highest detection</div><div>{sev(e.max_level).name}</div>
         </div>
@@ -222,7 +223,7 @@
         <div class="panel" style="margin-top:8px">
           <div class="row"><span class="analyst">analyst-view link</span><b class="grow">{l.label}</b></div>
           <div class="kv small" style="margin-top:6px">
-            <div>Time</div><div>{fmtTs(l.ts, app.tz)}</div>
+            <div>Time</div><div>{fmtTs(l.ts, prefs.tz)}</div>
             <div>From → to</div><div>{l.src_host} → {l.dst_host}</div>
             <div>Confidence</div><div>{l.confidence}</div>
             <div>Clock</div><div>{l.skew_dependent ? 'Depends on uncorrected clocks: pairs events from two hosts by time' : 'Not time-dependent, or both hosts have offsets set'}{l.delta_us !== null && l.delta_us !== undefined ? ` (observed Δ ${fmtDur(l.delta_us)})` : ''}</div>
@@ -246,7 +247,7 @@
         <div class="kv small" style="margin-top:6px">
           <div>Image</div><div class="mono wrap">{p.image}</div>
           <div>Command line</div><div class="mono wrap">{p.cmdline}</div>
-          <div>Started</div><div>{fmtTs(p.ts, app.tz)} on {p.host}</div>
+          <div>Started</div><div>{fmtTs(p.ts, prefs.tz)} on {p.host}</div>
           <div>User</div><div>{p.user ?? '—'} {p.integrity ? `(${p.integrity})` : ''}</div>
           <div>Logon ID</div><div class="mono">{p.logon_id ?? '—'}</div>
           <div>Process GUID</div><div class="mono">{p.guid ?? '(Security 4688: no GUID; parent matched by PID and time)'}</div>
@@ -256,12 +257,12 @@
         </div>
         <h3 style="margin-top:10px">Detections ({data.alerts.length})</h3>
         {#each data.alerts as al}
-          <button class="arow" onclick={() => openDetail({ type: 'alert', id: al.id })}><Sev level={al.level_num} /> {fmtTs(al.ts, app.tz, false)} {al.rule_title}</button>
+          <button class="arow" onclick={() => openDetail({ type: 'alert', id: al.id })}><Sev level={al.level_num} /> {fmtTs(al.ts, prefs.tz, false)} {al.rule_title}</button>
         {/each}
         <h3 style="margin-top:10px">Network connections ({data.network.length})</h3>
         <table class="grid small"><tbody>
           {#each data.network.slice(0, 200) as n}
-            <tr class="click" onclick={() => openDetail({ type: 'event', uid: n.uid })}><td>{fmtTs(n.ts, app.tz, false)}</td><td class="mono">{n.initiated === 'true' ? '→' : '←'} {n.dst_ip}:{n.dst_port}</td><td class="mono small">{n.dst_host ?? ''}</td></tr>
+            <tr class="click" onclick={() => openDetail({ type: 'event', uid: n.uid })}><td>{fmtTs(n.ts, prefs.tz, false)}</td><td class="mono">{n.initiated === 'true' ? '→' : '←'} {n.dst_ip}:{n.dst_port}</td><td class="mono small">{n.dst_host ?? ''}</td></tr>
           {/each}
         </tbody></table>
         <h3 style="margin-top:10px">Children ({data.children.length})</h3>
@@ -282,8 +283,8 @@
       <p style="margin:8px 0">{a.description}</p>
       <div class="kv small">
         <div>Host</div><div class="mono">{a.host ?? '—'}</div>
-        <div>When</div><div>{fmtTs(a.ts, app.tz)}</div>
-        {#if a.first_ts && a.last_ts && a.last_ts !== a.first_ts}<div>Evidence span</div><div>{fmtTs(a.first_ts, app.tz, false)} → {fmtTs(a.last_ts, app.tz, false)}</div>{/if}
+        <div>When</div><div>{fmtTs(a.ts, prefs.tz)}</div>
+        {#if a.first_ts && a.last_ts && a.last_ts !== a.first_ts}<div>Evidence span</div><div>{fmtTs(a.first_ts, prefs.tz, false)} → {fmtTs(a.last_ts, prefs.tz, false)}</div>{/if}
         <div>Entity</div><div class="mono wrap">{a.entity}</div>
         {#if a.score}<div>Observed / baseline</div><div>{Math.round(a.observed).toLocaleString()} vs median {Math.round(a.baseline).toLocaleString()} · robust z {Number(a.score).toFixed(1)}</div>{/if}
         <div>Rule</div><div>{a.rule?.description}</div>

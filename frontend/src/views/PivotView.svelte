@@ -5,7 +5,7 @@
   // to pivot to, and the events and detections themselves. A lookup over the case, not a detection.
   import { untrack } from 'svelte';
   import cytoscape from 'cytoscape';
-  import { app, toast, load as loadData, peek, openDetail, drill, go, useTab, valueMenu } from '../lib/state.svelte';
+  import { app, toast, load as loadData, peek, openDetail, drill, go, useTab, valueMenu, prefs, shared } from '../lib/state.svelte';
   import { parseTs } from '../lib/format';
   import { call } from '../lib/api';
   import { SEV, sev, fmtTs, fmtNum, sourceLabel, clip } from '../lib/format';
@@ -20,7 +20,7 @@
 
   // every Indicator search tab has its own value and time range (kept in the tab)
   const tabRef = useTab();
-  const isFront = () => !tabRef || app.active === tabRef.id;
+  const isFront = () => !tabRef || app.view === tabRef.view;
   // svelte-ignore state_referenced_locally
   let q = $state<string>(tabRef?.params.q ?? '');
   // svelte-ignore state_referenced_locally
@@ -52,13 +52,13 @@
   let tip: { x: number; y: number; head: string; lines: string[] } | null = $state(null);
 
   function ownRange(): [number | null, number | null] {
-    const a = fromS.trim() ? parseTs(fromS.trim(), app.tz) : null;
-    let b = toS.trim() ? parseTs(toS.trim(), app.tz) : null;
+    const a = fromS.trim() ? parseTs(fromS.trim(), prefs.tz) : null;
+    let b = toS.trim() ? parseTs(toS.trim(), prefs.tz) : null;
     if (b !== null) b += /:\d\d:\d\d$/.test(toS.trim()) ? 999_999 : 59_999_999;
     return [a, b];
   }
   const params = (v: string) => {
-    const [a, b] = useRange ? [app.range.from, app.range.to] : ownRange();
+    const [a, b] = useRange ? [shared.range.from, shared.range.to] : ownRange();
     return { q: v, kind, from_ts: a, to_ts: b };
   };
 
@@ -134,7 +134,7 @@
   });
   // test hook (read-only use in the GUI test)
   $effect(() => {
-    void app.active;
+    void app.view;
     if (!isFront()) return;
     (window as any).__socPivotData = data;
     (window as any).__socPivotEvents = ev;
@@ -157,7 +157,7 @@
   // ---------- the map
   let el: HTMLDivElement | undefined = $state();
   let cy: cytoscape.Core | null = null;
-  const dark = $derived(app.theme === 'dark');
+  const dark = $derived(prefs.theme === 'dark');
   const hosts = $derived(((data?.hosts ?? []) as any[]));
   const lit = $derived(hosts.filter((h) => h.hit).sort((a, b) => b.events + b.alerts - (a.events + a.alerts) || a.host.localeCompare(b.host)));
   const dim = $derived(hosts.filter((h) => !h.hit && h.case_host).sort((a, b) => a.host.localeCompare(b.host)));
@@ -247,7 +247,7 @@
       const h = hosts.find((x) => x.host === d.host);
       if (!h) return;
       const lines = h.hit
-        ? [...(h.roles ?? []), `${fmtNum(h.events)} events · ${fmtNum(h.alerts)} detections`, h.first_ts ? `${fmtTs(h.first_ts, app.tz, false)} → ${fmtTs(h.last_ts, app.tz, false)}` : '', 'click: only this host below']
+        ? [...(h.roles ?? []), `${fmtNum(h.events)} events · ${fmtNum(h.alerts)} detections`, h.first_ts ? `${fmtTs(h.first_ts, prefs.tz, false)} → ${fmtTs(h.last_ts, prefs.tz, false)}` : '', 'click: only this host below']
         : ['not mentioned on this host'];
       tip = { x: e.originalEvent.clientX + 14, y: e.originalEvent.clientY + 10, head: h.host, lines: lines.filter(Boolean) };
     });
@@ -260,7 +260,7 @@
   }
   // redraw for a new result or theme; a click on a host only moves the highlight (keeps zoom and pan)
   $effect(() => {
-    void data; void app.theme; void el;
+    void data; void prefs.theme; void el;
     untrack(draw);
   });
   $effect(() => markSelected(selHost));
@@ -328,10 +328,10 @@
   </div>
   <div class="row small">
     <span class="mut" title="Each Indicator search tab keeps its own time range">Time</span>
-    <label class="inline" title="Start ({app.tz === 'utc' ? 'UTC' : 'local time'}); empty = start of the case">From <input type="text" bind:value={fromS} placeholder="YYYY-MM-DD HH:MM" style="width:150px" disabled={useRange} onkeydown={(e) => e.key === 'Enter' && run()} /></label>
+    <label class="inline" title="Start ({prefs.tz === 'utc' ? 'UTC' : 'local time'}); empty = start of the case">From <input type="text" bind:value={fromS} placeholder="YYYY-MM-DD HH:MM" style="width:150px" disabled={useRange} onkeydown={(e) => e.key === 'Enter' && run()} /></label>
     <label class="inline">To <input type="text" bind:value={toS} placeholder="YYYY-MM-DD HH:MM" style="width:150px" disabled={useRange} onkeydown={(e) => e.key === 'Enter' && run()} /></label>
     <button class="btn small ghost" disabled={useRange || (!fromS && !toS)} onclick={() => { fromS = ''; toS = ''; run(); }}>Whole case</button>
-    <label class="inline" title="Only the range selected on the Hayabusa timeline (Shift+drag there)"><input type="checkbox" bind:checked={useRange} disabled={app.range.from === null} onchange={() => run()} /> timeline selection</label>
+    <label class="inline" title="Only the range selected on the Hayabusa timeline (Shift+drag there)"><input type="checkbox" bind:checked={useRange} disabled={shared.range.from === null} onchange={() => run()} /> timeline selection</label>
     {#if app.pivot.history.length > 1}
       <span class="mut hist">Recent:</span>{#each app.pivot.history.filter((h) => h !== current).slice(0, 6) as h}<button class="chip link" onclick={(e) => (e.ctrlKey ? go('pivot', { q: h, kind: 'auto' }, { newTab: true, title: `Indicator: ${clip(h, 32)}` }) : run(h, 'auto'))} title="Ctrl+click: in a new tab">{clip(h, 32)}</button>{/each}
     {/if}
@@ -352,7 +352,7 @@
       <div class="card"><span class="big">{fmtNum(data.events)}</span><span class="lbl">events mention it</span></div>
       <div class="card"><span class="big">{fmtNum(data.alerts)}</span><span class="lbl">detections mention it</span></div>
       <div class="card"><span class="big">{lit.length}</span><span class="lbl">hosts of {caseHosts} in the case</span></div>
-      <div class="card"><span class="big small">{data.first_ts ? fmtTs(data.first_ts, app.tz, false) : '—'}<br />{data.last_ts ? fmtTs(data.last_ts, app.tz, false) : ''}</span><span class="lbl">first / last seen</span></div>
+      <div class="card"><span class="big small">{data.first_ts ? fmtTs(data.first_ts, prefs.tz, false) : '—'}<br />{data.last_ts ? fmtTs(data.last_ts, prefs.tz, false) : ''}</span><span class="lbl">first / last seen</span></div>
       {#if ti?.verdict}
         <button class="card ticard v-{ti.verdict}" onclick={() => go('intel')} title="{ti.reason || 'Threat intel lookup result'} · click: Threat intel page">
           <span class="big small">{ti.verdict === 'malicious' ? '⚠ ' : ''}{ti.verdict}{ti.country ? ` · ${ti.country}` : ''}</span>
@@ -381,7 +381,7 @@
           <div class="kv small">
             <div>Events</div><div>{fmtNum(sel.events)}</div>
             <div>Detections</div><div>{fmtNum(sel.alerts)}{#if sel.level}&nbsp;<Sev level={sel.level} />{/if}</div>
-            {#if sel.first_ts}<div>Active</div><div>{fmtTs(sel.first_ts, app.tz, false)} → {fmtTs(sel.last_ts, app.tz, false)}</div>{/if}
+            {#if sel.first_ts}<div>Active</div><div>{fmtTs(sel.first_ts, prefs.tz, false)} → {fmtTs(sel.last_ts, prefs.tz, false)}</div>{/if}
           </div>
           {#if sel.case_host}<button class="btn small" style="margin-top:8px" onclick={() => go('devices', { device: sel.host }, { title: `Device: ${sel.host}` })}>Open device page</button>{/if}
           <p class="mut small">The lists below show only this host. Click it again on the map to show all.</p>
@@ -397,11 +397,11 @@
             {#if b.he}<rect x={b.x} y={MID - 1 - b.he} width={b.bw} height={b.he} rx={b.bw >= 8 ? 3 : 0} fill={EV_C} />{/if}
             {#if b.ha}<rect x={b.x} y={MID + 1} width={b.bw} height={b.ha} rx={b.bw >= 8 ? 3 : 0} fill={AL_C} />{/if}
             <rect x={b.x - (b.slot - b.bw) / 2} y="0" width={Math.max(b.slot, 3)} height={SH} fill="transparent" role="presentation" class="hit"
-              onmousemove={(e) => (tip = { x: e.clientX + 14, y: e.clientY + 10, head: `${fmtNum(b.e)} events · ${fmtNum(b.a)} detections`, lines: [`${fmtTs(b.t, app.tz, false)} (${unit})`, 'click: list only this period'] })}
+              onmousemove={(e) => (tip = { x: e.clientX + 14, y: e.clientY + 10, head: `${fmtNum(b.e)} events · ${fmtNum(b.a)} detections`, lines: [`${fmtTs(b.t, prefs.tz, false)} (${unit})`, 'click: list only this period'] })}
               onmouseleave={() => (tip = null)} onclick={() => { period = [b.t, b.t + strip.width - 1]; lower = 'list'; }} />
           {/each}
-          <text x="8" y={SH + 12} font-size="10" fill="var(--mut)">{fmtTs(strip.lo, app.tz, false).slice(0, 16)}</text>
-          <text x={strip.W + 8} y={SH + 12} font-size="10" fill="var(--mut)" text-anchor="end">{fmtTs(strip.hi, app.tz, false).slice(0, 16)}</text>
+          <text x="8" y={SH + 12} font-size="10" fill="var(--mut)">{fmtTs(strip.lo, prefs.tz, false).slice(0, 16)}</text>
+          <text x={strip.W + 8} y={SH + 12} font-size="10" fill="var(--mut)" text-anchor="end">{fmtTs(strip.hi, prefs.tz, false).slice(0, 16)}</text>
         </svg>
         <div class="small foot"><span><span class="sw" style="background:{EV_C}"></span>events (above the line)</span><span><span class="sw" style="background:{AL_C}"></span>detections (below)</span><span class="mut">one bar per {unit} · height ∝ √count · click a bar to list that {unit}</span></div>
       </div>
@@ -416,7 +416,7 @@
           {#if related.length}<button role="tab" aria-selected={lower === 'related'} class:on={lower === 'related'} onclick={() => (lower = 'related')}>Related values</button>{/if}
         </div>
         {#if lower === 'list'}
-          <span class="mut small">({ev ? fmtNum(ev.total) : '…'}{selHost ? ` on ${selHost}` : ''}{ruleF ? `, rule ${clip(ruleF.title, 50)}` : ''}{period ? `, ${fmtTs(period[0], app.tz, false)} (${unit})` : ''})</span>
+          <span class="mut small">({ev ? fmtNum(ev.total) : '…'}{selHost ? ` on ${selHost}` : ''}{ruleF ? `, rule ${clip(ruleF.title, 50)}` : ''}{period ? `, ${fmtTs(period[0], prefs.tz, false)} (${unit})` : ''})</span>
           {#if selHost}<button class="chip link" onclick={() => (selHost = null)}>host {selHost} ✕</button>{/if}
           {#if ruleF}<button class="chip link" onclick={() => (ruleF = null)}>rule ✕</button>{/if}
           {#if period}<button class="chip link" onclick={() => (period = null)}>period ✕</button>{/if}
@@ -432,7 +432,7 @@
               {#each rules as r}
                 <tr class="click" class:on={ruleF?.id === r.rule_id} onclick={() => { ruleF = { id: r.rule_id, title: r.rule_title }; what = 'alert'; lower = 'list'; }} title="Click: list these detections">
                   <td><Sev level={r.level} /></td><td class="wrapc" oncontextmenu={(e) => valueMenu(e, 'rule', r.rule_title)}>{r.rule_title}</td><td class="mut cut">{sourceLabel(r.source, r.source_name)}</td><td class="num">{fmtNum(r.n)}</td>
-                  <td class="mono small cut" title={String(r.hosts ?? '').replace(/,/g, ', ')}>{String(r.hosts ?? '').replace(/,/g, ', ')}</td><td class="cut">{fmtTs(r.first_ts, app.tz, false)}</td><td class="cut">{fmtTs(r.last_ts, app.tz, false)}</td>
+                  <td class="mono small cut" title={String(r.hosts ?? '').replace(/,/g, ', ')}>{String(r.hosts ?? '').replace(/,/g, ', ')}</td><td class="cut">{fmtTs(r.first_ts, prefs.tz, false)}</td><td class="cut">{fmtTs(r.last_ts, prefs.tz, false)}</td>
                 </tr>
               {/each}
             </tbody></table>
@@ -447,7 +447,7 @@
             <thead><tr><th>Time</th><th>Host</th>{#if what === 'alert'}<th>Level</th><th>Rule</th>{:else}<th>Event</th>{/if}<th>What</th></tr></thead><tbody>
             {#each ev.hits as h}
               <tr class="click" onclick={() => (what === 'alert' ? openDetail({ type: 'alert', id: h.alert_id }) : openDetail({ type: 'event', uid: h.uid }))}>
-                <td class="mono cut" title={fmtTs(h.ts, app.tz)}>{fmtTs(h.ts, app.tz)}</td>
+                <td class="mono cut" title={fmtTs(h.ts, prefs.tz)}>{fmtTs(h.ts, prefs.tz)}</td>
                 <td class="cut" title={h.host} oncontextmenu={(e) => valueMenu(e, 'host', h.host)}>{h.host}</td>
                 {#if what === 'alert'}<td><Sev level={h.level} /></td><td class="wrapc" oncontextmenu={(e) => valueMenu(e, 'rule', h.rule_title)}>{h.rule_title}</td>
                 {:else}<td class="cut" title="{h.event_id} · {h.channel}" oncontextmenu={(e) => valueMenu(e, 'EventID', h.event_id)}><b>{h.event_id}</b> <span class="mut">{String(h.channel ?? '').replace(/^Microsoft-Windows-/, '')}</span></td>{/if}

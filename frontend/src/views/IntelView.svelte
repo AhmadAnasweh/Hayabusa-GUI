@@ -4,7 +4,7 @@
   // public addresses are sent. Countries on the high-risk list mark an address malicious. When the case has
   // lookups, the first-seen rules BA-015 / BA-016 run (Alerts, Anomaly dashboard).
   import { call } from '../lib/api';
-  import { app, toast, go, valueMenu, useTab, refreshStatus } from '../lib/state.svelte';
+  import { app, toast, go, valueMenu, useTab, refreshStatus, prefs } from '../lib/state.svelte';
   import { fmtTs, fmtNum, clip } from '../lib/format';
 
   const tabRef = useTab();
@@ -291,7 +291,7 @@
             <td class="num">{fmtNum(r.out)}</td>
             <td class="num">{r.ok_in ? fmtNum(r.ok_in) : ''}</td>
             <td class="mono cut" title={String(r.host_list ?? '').replace(/,/g, ', ')}>{String(r.host_list ?? '').replace(/,/g, ', ')}</td>
-            <td class="cut">{r.last_ts ? fmtTs(r.last_ts, app.tz, false) : ''}</td>
+            <td class="cut">{r.last_ts ? fmtTs(r.last_ts, prefs.tz, false) : ''}</td>
           </tr>
         {/each}
       </tbody>

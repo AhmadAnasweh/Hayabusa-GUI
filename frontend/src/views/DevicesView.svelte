@@ -2,7 +2,7 @@
   // Devices: every endpoint of the case as a computer on a network map. Click one for its own page:
   // alerts, Hayabusa and custom-rule timelines, connections, anomalies, accounts and evidence files.
   import { onMount } from 'svelte';
-  import { app, toast, load as loadData, peek, go, useTab } from '../lib/state.svelte';
+  import { app, toast, load as loadData, peek, go, useTab, prefs } from '../lib/state.svelte';
   import { SEV, fmtNum, fmtDay, fmtCompact, protoColor, sev } from '../lib/format';
   import { pcSvg, cloudSvg } from '../lib/icons';
   import DeviceDetail from '../components/DeviceDetail.svelte';
@@ -51,7 +51,7 @@
   const extTotal = $derived(((data?.external ?? []) as any[]).reduce((a, e) => ({ n: a.n + e.n, ok: a.ok + e.ok, fail: a.fail + e.fail }), { n: 0, ok: 0, fail: 0 }));
   const peers = $derived(((data?.peers ?? []) as any[]).filter((p) => posOf.has(p.src) && posOf.has(p.dst)));
   const sum = (v: number[] | undefined, from: number) => (v ?? []).slice(from).reduce((a, b) => a + b, 0);
-  const dark = $derived(app.theme === 'dark');
+  const dark = $derived(prefs.theme === 'dark');
   const BUS_Y = 150;
 
   function pcUri(d: any) {
@@ -107,7 +107,7 @@
           <line x1={p.x + CARD_W / 2} y1={BUS_Y + 10} x2={p.x + CARD_W / 2} y2={p.y} stroke={dark ? '#2b3646' : '#c7d0dc'} stroke-width="3" />
         {/each}
         {#each peers as pr, i}
-          <path d={arc(posOf.get(pr.src)!, posOf.get(pr.dst)!, i)} fill="none" stroke={protoColor(mainProto(pr), app.theme)} stroke-width="2.5"
+          <path d={arc(posOf.get(pr.src)!, posOf.get(pr.dst)!, i)} fill="none" stroke={protoColor(mainProto(pr), prefs.theme)} stroke-width="2.5"
             stroke-dasharray={pr.ok > 0 ? '' : '6 5'} opacity={hover && hover !== pr.src && hover !== pr.dst ? 0.1 : 0.9} marker-end="url(#arr)" />
         {/each}
         <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke" /></marker></defs>
@@ -141,7 +141,7 @@
             <span title="Inbound connections / logon attempts ({fmtNum(d.conn_in_fail)} failed)">⬇ {fmtCompact(d.conn_in)} in{#if d.conn_in_fail} <span class="bad">({fmtCompact(d.conn_in_fail)} failed)</span>{/if}</span>
           </div>
           {#if e}<div class="stats small" title="From internet addresses"><span>🌐 {fmtCompact(e.sources)} internet src{#if e.ok > 0} · <span class="okhot">{fmtCompact(e.ok)} logons ok</span>{/if}</span></div>{/if}
-          <div class="span small mut">{fmtDay(d.first_ts, app.tz)} → {fmtDay(d.last_ts, app.tz)}</div>
+          <div class="span small mut">{fmtDay(d.first_ts, prefs.tz)} → {fmtDay(d.last_ts, prefs.tz)}</div>
         </button>
       {/each}
     </div>
@@ -150,7 +150,7 @@
       <span><span class="ln" style="border-color:{SEV[4].color}"></span>internet logons that succeeded</span>
       <span><span class="ln dash"></span>internet attempts that all failed</span>
       <span>Arcs = host-to-host connections, colour = protocol:</span>
-      {#each ['RDP', 'SMB', 'Network logon', 'NTLM', 'Kerberos'] as pn}<span><span class="sw" style="background:{protoColor(pn, app.theme)}"></span>{pn}</span>{/each}
+      {#each ['RDP', 'SMB', 'Network logon', 'NTLM', 'Kerberos'] as pn}<span><span class="sw" style="background:{protoColor(pn, prefs.theme)}"></span>{pn}</span>{/each}
       <span><span class="b custom">◈</span> your rules / packs</span>
       <span><span class="b anom">◆</span> baseline anomalies</span>
     </div>

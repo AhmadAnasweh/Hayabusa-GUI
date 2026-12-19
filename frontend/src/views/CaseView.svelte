@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { call, isTauri, onFileDrop, relaunchElevated } from '../lib/api';
-  import { app, refreshStatus, toast, load as loadData } from '../lib/state.svelte';
+  import { call } from '../lib/api';
+  import { app, refreshStatus, toast, load as loadData, prefs } from '../lib/state.svelte';
   import { fmtTs, fmtNum, fmtBytes, fmtDur, fmtEta } from '../lib/format';
   import PathPicker from '../components/PathPicker.svelte';
   import RulesPrompt from '../components/RulesPrompt.svelte';
@@ -97,15 +97,47 @@
     loadOverview(dir);
   });
 
-  onMount(() => {
-    let un: (() => void) | undefined;
-    onFileDrop((paths) => addInputs(paths)).then((u) => (un = u));
-    return () => un?.();
-  });
 
   function addInputs(p: string[]) {
     for (const x of p) if (!inputs.includes(x)) inputs.push(x);
   }
+  // ---------- import of Hayabusa results (CSV / JSON)
+  let impName = $state('');
+  let impParent = $state('');
+  let impFiles: string[] = $state([]);
+  let impReport: any[] = $state([]);
+  async function importNew() {
+    const safe = impName.trim().replace(/[<>:"/\\|?*]+/g, '_');
+    const dir = `${impParent.replace(/[\\/]+$/, '')}\\${safe}.case`;
+    try {
+      await call('case.import', { dir, name: impName.trim(), files: $state.snapshot(impFiles) });
+      impFiles = [];
+      await refreshStatus();
+      toast('Importing: the case opens when the detections are loaded', 'info');
+    } catch (e) {
+      toast(String(e), 'error');
+    }
+  }
+  async function importIntoCase() {
+    try {
+      await call('case.import', { files: $state.snapshot(impFiles) });
+      impFiles = [];
+      await refreshStatus();
+    } catch (e) {
+      toast(String(e), 'error');
+    }
+  }
+  async function loadImportReport() {
+    try {
+      impReport = await call('case.import_report');
+    } catch {
+      impReport = [];
+    }
+  }
+  $effect(() => {
+    void app.dataVersion; void st?.case?.dir;
+    if (st?.case) loadImportReport();
+  });
   async function createCase() {
     if (!newDir || evidenceAroundCase) return;
     try {
@@ -158,8 +190,14 @@
     } catch (e) {
       const s = String(e);
       if (s.includes('needs_admin')) {
-        if (isTauri && confirm('Live collection needs administrator rights (the Security log is admin-only). Restart Hayabusa GUI as administrator now?')) await relaunchElevated();
-        else toast('Run Hayabusa GUI as administrator to collect live logs.', 'error');
+        if (confirm('Live collection needs administrator rights (the Security log is admin-only). Restart Hayabusa GUI as administrator now? A new browser tab opens when it is back.')) {
+          try {
+            await call('app.relaunch_elevated');
+            toast('Restarting as administrator: accept the Windows prompt; a new tab opens when it is ready.', 'info');
+          } catch (err) {
+            toast(String(err), 'error');
+          }
+        } else toast('Run Hayabusa GUI as administrator to collect live logs.', 'error');
       } else toast(s, 'error');
     }
   }
@@ -239,8 +277,6 @@
             </div>
             {#if inputs.length}
               <ul class="mono small">{#each inputs as i, n}<li>{i} <button class="btn small ghost" aria-label="Remove {i}" onclick={() => inputs.splice(n, 1)}>✕</button></li>{/each}</ul>
-            {:else if isTauri}
-              <div class="small mut">You can also drag folders or .evtx files onto this window.</div>
             {/if}
           </div>
           {#if evidenceAroundCase}
@@ -252,6 +288,16 @@
               {inputs.length ? 'Create case and analyse…' : 'Create case'}
             </button>
           </div>
+        </div>
+        <div class="col">
+          <h3>Import Hayabusa results</h3>
+          <div class="small mut">Already ran Hayabusa? Load its <b>csv-timeline</b> or <b>json-timeline</b> output (any profile) as a new case. Search, the Hayabusa Timeline and marking work on it; pages that need the raw EVTX (topology, process tree) stay empty.</div>
+          <input type="text" placeholder="Case name" bind:value={impName} aria-label="Name of the imported case" />
+          <PathPicker label="Choose where to save it…" action="Save here" directory onpick={(p) => (impParent = p[0])} help="The case folder is created inside the folder you choose" />
+          {#if impParent}<div class="mono small">{impParent}</div>{/if}
+          <PathPicker label="Add results file(s)…" compact directory={false} multiple extensions={['csv', 'json', 'jsonl']} onpick={(p) => { for (const x of p) if (!impFiles.includes(x)) impFiles.push(x); }} help="Hayabusa CSV or JSON / JSONL timeline files" />
+          {#if impFiles.length}<ul class="mono small">{#each impFiles as f, n}<li>{f} <button class="btn small ghost" aria-label="Remove {f}" onclick={() => impFiles.splice(n, 1)}>✕</button></li>{/each}</ul>{/if}
+          <button class="btn primary" disabled={!impName.trim() || !impParent || !impFiles.length} onclick={importNew} data-testid="import-new">Import as a new case</button>
         </div>
         <div class="col">
           <h3>Open case</h3>
@@ -277,14 +323,32 @@
           <div class="card" title="Hayabusa output lines loaded (one alert per line)"><span class="big">{fmtNum(overview.counts.alerts)}</span><span class="lbl">detections (all rule sources)</span></div>
           <div class="card" title="Endpoints identified from the Computer field or folder names"><span class="big">{overview.hosts.length}</span><span class="lbl">hosts</span></div>
           <div class="card" title="Relationships inferred by this tool. Not detections."><span class="big">{fmtNum(overview.counts.links)}</span><span class="lbl">analyst-view links</span></div>
-          <div class="card" title="Time span covered by detections"><span class="big small" style="font-size:13px">{fmtTs(overview.counts.first_alert, app.tz, false)}<br />{fmtTs(overview.counts.last_alert, app.tz, false)}</span><span class="lbl">first / last detection</span></div>
+          <div class="card" title="Time span covered by detections"><span class="big small" style="font-size:13px">{fmtTs(overview.counts.first_alert, prefs.tz, false)}<br />{fmtTs(overview.counts.last_alert, prefs.tz, false)}</span><span class="lbl">first / last detection</span></div>
         </div>
       {/if}
     </div>
 
-    <div class="panel drop" class:over={dragOver} role="region" aria-label="Add evidence" ondragover={(e) => { e.preventDefault(); dragOver = true; }} ondragleave={() => (dragOver = false)} ondrop={(e) => { e.preventDefault(); dragOver = false; if (!isTauri) toast('Drag and drop gives file paths only in Hayabusa GUI. In the browser, use the pickers.', 'info'); }}>
+    <div class="panel">
+      <h2>Import Hayabusa results</h2>
+      <p class="mut small">Add detections from a Hayabusa <b>csv-timeline</b> or <b>json-timeline</b> file to this case (the file is copied into the case unchanged; each detection points at its exact bytes). Malformed or truncated records are skipped and listed.</p>
+      <div class="row">
+        <PathPicker label="Add results file(s)…" directory={false} multiple extensions={['csv', 'json', 'jsonl']} onpick={(p) => { for (const x of p) if (!impFiles.includes(x)) impFiles.push(x); }} help="Hayabusa CSV or JSON / JSONL timeline files" />
+        <button class="btn primary" disabled={!impFiles.length || prog?.running} onclick={importIntoCase} data-testid="import-into">Import {impFiles.length || ''} file{impFiles.length === 1 ? '' : 's'}</button>
+      </div>
+      {#if impFiles.length}<ul class="mono small">{#each impFiles as f, n}<li>{f} <button class="btn small ghost" aria-label="Remove {f}" onclick={() => impFiles.splice(n, 1)}>✕</button></li>{/each}</ul>{/if}
+      {#if impReport?.length}
+        <details open><summary>Last import</summary>
+          <table class="grid small"><thead><tr><th>File</th><th>Format</th><th>Detections</th><th>Skipped</th><th>Duplicates</th><th>No time zone</th></tr></thead><tbody>
+            {#each impReport as r}<tr><td class="mono">{r.source}</td><td>{r.format}</td><td>{fmtNum(r.rows)}</td><td>{r.skipped}</td><td>{r.duplicates}</td><td>{r.no_zone}</td></tr>
+              {#each (r.errors ?? []).slice(0, 8) as er}<tr><td colspan="6" class="mut">line {er.line}: {er.message}{er.kept ? ' (kept)' : ''}</td></tr>{/each}{/each}
+          </tbody></table>
+        </details>
+      {/if}
+    </div>
+
+    <div class="panel drop" class:over={dragOver} role="region" aria-label="Add evidence" ondragover={(e) => { e.preventDefault(); dragOver = true; }} ondragleave={() => (dragOver = false)} ondrop={(e) => { e.preventDefault(); dragOver = false; toast('Browsers do not give web pages the location of dropped files: use the pickers (or type the path).', 'info'); }}>
       <h2>Add evidence</h2>
-      <p class="mut small">Folders are searched recursively for .evtx files. {isTauri ? 'You can also drag files or folders onto this window.' : ''} Files are opened read-only and hashed (SHA-256) before analysis.</p>
+      <p class="mut small">Folders are searched recursively for .evtx files. Files are opened read-only and hashed (SHA-256) before analysis.</p>
       <div class="row">
         <PathPicker label="Add folder…" directory onpick={addInputs} help="Add a folder; all .evtx files in it and its subfolders are analysed" />
         <PathPicker label="Add .evtx files…" directory={false} multiple extensions={['evtx']} onpick={addInputs} help="Add individual .evtx files" />
@@ -362,7 +426,7 @@
             <tr><th>Host</th><th>Files</th><th>Events</th><th>First event</th><th>Last event</th><th title="Where the host name came from">Name from</th><th title="Seconds to add to this host's timestamps">Offset (s)</th></tr>
             {#each overview.hosts as h}
               <tr>
-                <td class="mono">{h.host}</td><td>{h.files}</td><td>{fmtNum(h.records)}</td><td class="small">{fmtTs(h.first_ts, app.tz, false)}</td><td class="small">{fmtTs(h.last_ts, app.tz, false)}</td><td class="small mut">{h.host_source}</td>
+                <td class="mono">{h.host}</td><td>{h.files}</td><td>{fmtNum(h.records)}</td><td class="small">{fmtTs(h.first_ts, prefs.tz, false)}</td><td class="small">{fmtTs(h.last_ts, prefs.tz, false)}</td><td class="small mut">{h.host_source}</td>
                 <td><span class="row"><input type="text" style="width:80px" placeholder={offsets[h.host] !== undefined ? String(offsets[h.host] / 1e6) : '0'} bind:value={offsetEdit[h.host]} aria-label="Offset for {h.host} in seconds" /><button class="btn small" onclick={() => setOffset(h.host)} title="Apply (empty removes the offset)">Set</button></span></td>
               </tr>
             {/each}
@@ -378,10 +442,10 @@
           <details bind:open={showChanges}><summary>Recorded system time changes ({fmtNum(skew.time_change_total)})</summary>
             {#if showChanges}
               <table class="grid small"><tbody><tr><th>Host</th><th>Changes</th><th>First</th><th>Last</th></tr>
-                {#each skew.time_change_summary as h}<tr><td>{h.host}</td><td>{fmtNum(h.n)}</td><td>{fmtTs(h.first_ts, app.tz, false)}</td><td>{fmtTs(h.last_ts, app.tz, false)}</td></tr>{/each}
+                {#each skew.time_change_summary as h}<tr><td>{h.host}</td><td>{fmtNum(h.n)}</td><td>{fmtTs(h.first_ts, prefs.tz, false)}</td><td>{fmtTs(h.last_ts, prefs.tz, false)}</td></tr>{/each}
               </tbody></table>
               <div class="mut small" style="margin-top:4px">Most recent {skew.time_changes.length}{skew.time_change_total > skew.time_changes.length ? ` of ${fmtNum(skew.time_change_total)}` : ''} (search <span class="mono">EventID:4616</span> for all):</div>
-              <div class="scroll" style="max-height:260px"><table class="grid small"><tbody>{#each skew.time_changes as t}<tr><td>{t.host}</td><td>{fmtTs(t.ts, app.tz)}</td><td class="mono">{t.old_time} → {t.new_time}</td><td>{t.source}</td></tr>{/each}</tbody></table></div>
+              <div class="scroll" style="max-height:260px"><table class="grid small"><tbody>{#each skew.time_changes as t}<tr><td>{t.host}</td><td>{fmtTs(t.ts, prefs.tz)}</td><td class="mono">{t.old_time} → {t.new_time}</td><td>{t.source}</td></tr>{/each}</tbody></table></div>
             {/if}
           </details>
         {/if}

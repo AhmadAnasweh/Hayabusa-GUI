@@ -1,6 +1,6 @@
 <script lang="ts">
   // One endpoint: its own alerts, timelines, connections, anomalies, accounts and evidence.
-  import { app, openDetail, toast, load as loadData, go } from '../lib/state.svelte';
+  import { app, openDetail, toast, load as loadData, go, prefs } from '../lib/state.svelte';
   import { SEV, fmtTs, fmtNum, fmtDay, protoColor, sev, sourceLabel } from '../lib/format';
   import { pcSvg } from '../lib/icons';
   import Sev from './Sev.svelte';
@@ -32,7 +32,7 @@
       loading = false;
     })();
   });
-  const dark = $derived(app.theme === 'dark');
+  const dark = $derived(prefs.theme === 'dark');
   const risk = $derived(dev?.risk ?? 0);
   const icon = $derived('data:image/svg+xml;utf8,' + encodeURIComponent(pcSvg(dark ? '#1b2432' : '#eef2f7', risk >= 3 ? sev(risk).color : dark ? '#2f6db5' : '#5b9be0', risk >= 3 ? sev(risk).color : '#4a5a70', dark ? '#5d6b80' : '#8a97a8')));
   const sum = (v: number[] | undefined, from: number) => (v ?? []).slice(from).reduce((a, b) => a + b, 0);
@@ -66,7 +66,7 @@
     <div class="grow">
       <h2 class="mono hn">{host}</h2>
       <div class="mono small mut">{d?.ips?.join(' · ') || 'no address seen in the logs'}</div>
-      {#if dev}<div class="small">{fmtNum(dev.events)} events in {dev.files} log files · {fmtDay(dev.first_ts, app.tz)} → {fmtDay(dev.last_ts, app.tz)}</div>{/if}
+      {#if dev}<div class="small">{fmtNum(dev.events)} events in {dev.files} log files · {fmtDay(dev.first_ts, prefs.tz)} → {fmtDay(dev.last_ts, prefs.tz)}</div>{/if}
     </div>
     {#if dev}
       <div class="kpis">
@@ -96,7 +96,7 @@
               {@const hf = x.fail ? Math.max(1.5, lg(x.fail, maxConn)) : 0}
               <rect x={xs(x.day)} y={H - h} width={bw} height={h} rx="1" fill="var(--accent)" />
               {#if hf > 0}<rect x={xs(x.day)} y={H - hf} width={bw} height={hf} rx="1" fill="#e34948" />{/if}
-              <rect x={xs(x.day) - 1} y="0" width={bw + 2} height={H} fill="transparent" role="presentation" onmousemove={(e) => (tip = { x: e.clientX + 12, y: e.clientY + 10, text: `${fmtDay(x.day, app.tz)}: ${fmtNum(x.inbound)} in, ${fmtNum(x.outbound)} out, ${fmtNum(x.fail)} failed` })} />
+              <rect x={xs(x.day) - 1} y="0" width={bw + 2} height={H} fill="transparent" role="presentation" onmousemove={(e) => (tip = { x: e.clientX + 12, y: e.clientY + 10, text: `${fmtDay(x.day, prefs.tz)}: ${fmtNum(x.inbound)} in, ${fmtNum(x.outbound)} out, ${fmtNum(x.fail)} failed` })} />
             {/each}
             <line x1="0" x2={W} y1={H + 0.5} y2={H + 0.5} stroke="var(--line2)" />
           </svg>
@@ -107,11 +107,11 @@
             {@const h = Math.max(1.5, lg(x.n, maxAl))}
             <rect x={xs(x.day)} y={H - h} width={bw} height={h} rx="1" fill={sev(x.level).color} />
             {#if x.custom > 0}<rect x={xs(x.day)} y={H - h - 4} width={bw} height="2.5" fill="#9085e9" />{/if}
-            <rect x={xs(x.day) - 1} y="0" width={bw + 2} height={H} fill="transparent" role="presentation" onmousemove={(e) => (tip = { x: e.clientX + 12, y: e.clientY + 10, text: `${fmtDay(x.day, app.tz)}: ${fmtNum(x.n)} detections (low+), highest ${sev(x.level).name}${x.custom ? `, ${x.custom} from your rules/packs` : ''}` })} />
+            <rect x={xs(x.day) - 1} y="0" width={bw + 2} height={H} fill="transparent" role="presentation" onmousemove={(e) => (tip = { x: e.clientX + 12, y: e.clientY + 10, text: `${fmtDay(x.day, prefs.tz)}: ${fmtNum(x.n)} detections (low+), highest ${sev(x.level).name}${x.custom ? `, ${x.custom} from your rules/packs` : ''}` })} />
           {/each}
           <line x1="0" x2={W} y1={H + 0.5} y2={H + 0.5} stroke="var(--line2)" />
-          <text x="0" y={H + 14} font-size="11" fill="var(--mut)">{fmtDay(dlo, app.tz)}</text>
-          <text x={W} y={H + 14} font-size="11" fill="var(--mut)" text-anchor="end">{fmtDay(dhi - 864e8, app.tz)}</text>
+          <text x="0" y={H + 14} font-size="11" fill="var(--mut)">{fmtDay(dlo, prefs.tz)}</text>
+          <text x={W} y={H + 14} font-size="11" fill="var(--mut)" text-anchor="end">{fmtDay(dhi - 864e8, prefs.tz)}</text>
         </svg>
         <div class="mut small">Both charts use a log scale, so ordinary days stay visible next to brute-force days. Hover a bar for exact numbers.</div>
       {:else}<div class="mut small">No dated activity.</div>{/if}
@@ -122,7 +122,7 @@
         <table class="grid small"><tbody>
           <tr><th></th><th>Rule</th><th>Caught by</th><th>Events</th><th>Last</th></tr>
           {#each d.top_rules.slice(0, 15) as r}
-            <tr><td><Sev level={r.level} /></td><td>{r.rule_title}</td><td class="mut">{sourceLabel(r.source, r.source_name)}</td><td>{fmtNum(r.n)}</td><td class="nowrap">{fmtTs(r.last_ts, app.tz, false)}</td></tr>
+            <tr><td><Sev level={r.level} /></td><td>{r.rule_title}</td><td class="mut">{sourceLabel(r.source, r.source_name)}</td><td>{fmtNum(r.n)}</td><td class="nowrap">{fmtTs(r.last_ts, prefs.tz, false)}</td></tr>
           {/each}
         </tbody></table>
       </div>
@@ -133,7 +133,7 @@
           {#each d.peers_in.slice(0, 15) as p}
             <tr class="click" onclick={() => { sel = { src: p.src, dst: host }; tab = 'conns'; }}>
               <td class="mono">{p.src_kind === 'host' ? '🖥 ' : ''}{p.src}</td>
-              <td>{#each String(p.protos).split(',') as pn}<span class="sw" style="background:{protoColor(pn, app.theme)}" title={pn}></span>{/each}{p.protos}</td>
+              <td>{#each String(p.protos).split(',') as pn}<span class="sw" style="background:{protoColor(pn, prefs.theme)}" title={pn}></span>{/each}{p.protos}</td>
               <td>{fmtNum(p.n)}</td><td class:okhot={p.ok > 0 && p.src_kind === 'ip'}>{fmtNum(p.ok)}</td><td>{fmtNum(p.fail)}</td>
             </tr>
           {/each}
@@ -161,7 +161,7 @@
                     <td class="mono">{(blk.side === 'in' ? p.src_kind : p.dst_kind) === 'host' ? '🖥 ' : ''}{peer}</td>
                     <td>{p.protos}</td><td>{fmtNum(p.n)}</td><td>{fmtNum(p.ok)}</td><td>{fmtNum(p.fail)}</td>
                     <td>{#if p.level}<Sev level={p.level} />{/if}</td>
-                    <td class="nowrap">{fmtTs(p.first_ts, app.tz, false)}</td><td class="nowrap">{fmtTs(p.last_ts, app.tz, false)}</td>
+                    <td class="nowrap">{fmtTs(p.first_ts, prefs.tz, false)}</td><td class="nowrap">{fmtTs(p.last_ts, prefs.tz, false)}</td>
                   </tr>
                 {/each}
               </tbody></table>
@@ -177,7 +177,7 @@
         <table class="grid small"><tbody>
           <tr><th></th><th>When</th><th>Rule</th><th>Finding</th></tr>
           {#each d.anomalies as a}
-            <tr class="click" onclick={() => openDetail({ type: 'anomaly', id: a.id })}><td><Sev level={a.level_num} /></td><td class="nowrap">{fmtTs(a.ts, app.tz, false)}</td><td>{a.rule_id} · {a.rule_title}</td><td>{a.description}</td></tr>
+            <tr class="click" onclick={() => openDetail({ type: 'anomaly', id: a.id })}><td><Sev level={a.level_num} /></td><td class="nowrap">{fmtTs(a.ts, prefs.tz, false)}</td><td>{a.rule_id} · {a.rule_title}</td><td>{a.description}</td></tr>
           {/each}
         </tbody></table>
       {:else}<div class="mut small">No baseline anomalies on this device.</div>{/if}
@@ -186,14 +186,14 @@
     <div class="panel">
       <table class="grid small"><tbody>
         <tr><th>Account</th><th>Logon events</th><th>Successful</th><th>Failed</th><th>First</th><th>Last</th></tr>
-        {#each d.users as u}<tr><td class="mono">{u.user}</td><td>{fmtNum(u.n)}</td><td>{fmtNum(u.ok)}</td><td>{fmtNum(u.fail)}</td><td class="nowrap">{fmtTs(u.first_ts, app.tz, false)}</td><td class="nowrap">{fmtTs(u.last_ts, app.tz, false)}</td></tr>{/each}
+        {#each d.users as u}<tr><td class="mono">{u.user}</td><td>{fmtNum(u.n)}</td><td>{fmtNum(u.ok)}</td><td>{fmtNum(u.fail)}</td><td class="nowrap">{fmtTs(u.first_ts, prefs.tz, false)}</td><td class="nowrap">{fmtTs(u.last_ts, prefs.tz, false)}</td></tr>{/each}
       </tbody></table>
     </div>
   {:else if tab === 'files' && d}
     <div class="panel">
       <table class="grid small"><tbody>
         <tr><th>File</th><th>Channel</th><th>Records</th><th>First</th><th>Last</th><th>SHA-256</th></tr>
-        {#each d.files as f}<tr><td class="mono small">{f.path}</td><td>{f.channel}</td><td>{fmtNum(f.records)}</td><td class="nowrap">{fmtTs(f.first_ts, app.tz, false)}</td><td class="nowrap">{fmtTs(f.last_ts, app.tz, false)}</td><td class="mono small">{String(f.sha256).slice(0, 16)}…</td></tr>{/each}
+        {#each d.files as f}<tr><td class="mono small">{f.path}</td><td>{f.channel}</td><td>{fmtNum(f.records)}</td><td class="nowrap">{fmtTs(f.first_ts, prefs.tz, false)}</td><td class="nowrap">{fmtTs(f.last_ts, prefs.tz, false)}</td><td class="mono small">{String(f.sha256).slice(0, 16)}…</td></tr>{/each}
       </tbody></table>
     </div>
   {/if}
