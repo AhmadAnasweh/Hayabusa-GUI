@@ -46,17 +46,44 @@ async function waitFile(f: string, ms: number): Promise<string> {
   throw new Error(`timed out waiting for ${f}`);
 }
 
+export interface LaunchOptions {
+  home?: string;
+  caseDir?: string;
+  extra?: string[];
+  tag?: string;
+  /** show the notification-area icon (default: no tray) */
+  tray?: boolean;
+  /** let the launcher open a browser itself (default: no browser) */
+  browser?: boolean;
+  /** --idle-exit-min (default 0: never) */
+  idleMin?: number;
+  /** extra environment of the launcher (e.g. HAYABUSA_GUI_BROWSER) */
+  env?: NodeJS.ProcessEnv;
+  /** how long to wait for the sign-in URL (default 90 s; a first start extracts Hayabusa first) */
+  timeoutMs?: number;
+}
+
 /**
- * Start the launcher (no browser, no tray). Returns the sign-in URL and the port. With an instance already running
- * in the same home, this is a second start: it hands over and returns a fresh URL of the running instance.
+ * Start the launcher (by default without browser and tray). Returns the sign-in URL and the port. With an instance
+ * already running in the same home, this is a second start: it hands over and returns a fresh URL of the running
+ * instance (and `pid` is the pid of the second, short-lived process).
  */
-export async function startLauncher(opts: { home?: string; caseDir?: string; extra?: string[]; tag?: string } = {}): Promise<{ url: string; port: number; pid?: number }> {
+export async function startLauncher(opts: LaunchOptions = {}): Promise<{ url: string; port: number; pid?: number }> {
   fs.mkdirSync(RUN, { recursive: true });
   const urlFile = path.join(RUN, `url-${opts.tag ?? 'main'}-${Date.now()}-${Math.floor(Math.random() * 1e6)}.txt`);
-  const args = ['--no-browser', '--no-tray', '--idle-exit-min', '0', '--url-file', urlFile, ...(opts.caseDir ? ['--case', opts.caseDir] : []), ...(opts.extra ?? [])];
-  const p = spawn(launcherExe(), args, { env: appEnv(opts.home), detached: true, stdio: 'ignore', windowsHide: true });
+  const args = [
+    ...(opts.browser ? [] : ['--no-browser']),
+    ...(opts.tray ? [] : ['--no-tray']),
+    '--idle-exit-min',
+    String(opts.idleMin ?? 0),
+    '--url-file',
+    urlFile,
+    ...(opts.caseDir ? ['--case', opts.caseDir] : []),
+    ...(opts.extra ?? []),
+  ];
+  const p = spawn(launcherExe(), args, { env: { ...appEnv(opts.home), ...(opts.env ?? {}) }, detached: true, stdio: 'ignore', windowsHide: true });
   p.unref();
-  const s = await waitFile(urlFile, 90_000);
+  const s = await waitFile(urlFile, opts.timeoutMs ?? 90_000);
   fs.rmSync(urlFile, { force: true });
   const [url, port] = s.split('\n').map((x) => x.trim());
   return { url, port: Number(port), pid: p.pid };

@@ -10,6 +10,8 @@ const PUBLIC_CASES = ['sample-evtx.case', 'FAKELAB.case'];
 
 export default async function globalSetup() {
   fs.mkdirSync(RUN, { recursive: true });
+  // specs that start their own instances (launcher.spec.ts) need none of this: HG_NO_MAIN_INSTANCE=1
+  if (process.env.HG_NO_MAIN_INSTANCE === '1') return;
   await quitInstance(HOME);
   // golden copies of the public cases, with the detections index built once
   for (const c of PUBLIC_CASES) {
