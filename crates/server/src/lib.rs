@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use soc_core::api::{dispatch, AppState};
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::future::IntoFuture;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -382,14 +383,20 @@ async fn events(State(sv): State<Arc<Server>>, headers: HeaderMap) -> Response<B
         }
     });
     let hello = json!({"type": "hello", "seq": sv.st.bus.seq(), "clients": sv.clients()}).to_string();
-    let stream = futures_util::stream::unfold((trx, guard, Some(hello)), |(mut rx, g, first)| async move {
+    // The stream never ends by itself: it must end when the server stops (Quit, tray icon, idle exit), or the graceful
+    // shutdown waits for it forever and the process keeps running while a tab is open.
+    let stopping = sv.shutdown.subscribe();
+    let stream = futures_util::stream::unfold((trx, guard, Some(hello), stopping), |(mut rx, g, first, mut stopping)| async move {
         if let Some(h) = first {
-            return Some((Ok::<_, Infallible>(format!("data: {h}\n\n")), (rx, g, None)));
+            return Some((Ok::<_, Infallible>(format!("data: {h}\n\n")), (rx, g, None, stopping)));
         }
-        let s = rx.recv().await?;
+        let s = tokio::select! {
+            s = rx.recv() => s?,
+            _ = stopping.wait_for(|stop| *stop) => return None,
+        };
         // an empty message is a keep-alive comment
         let chunk = if s.is_empty() { ": ping\n\n".to_string() } else { format!("data: {s}\n\n") };
-        Some((Ok(chunk), (rx, g, None)))
+        Some((Ok(chunk), (rx, g, None, stopping)))
     });
     let mut r = Response::new(Body::from_stream(stream));
     r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
@@ -540,7 +547,8 @@ pub async fn serve(st: Arc<AppState>, opts: Options, listener: tokio::net::TcpLi
         .with_state(sv.clone());
     log::info!(target: "hayabusa_gui", "listening on 127.0.0.1:{port}");
     ready(sv.clone());
-    axum::serve(listener, app)
+    let mut stopped = sv.shutdown.subscribe();
+    let server = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             while !*rx.borrow() {
                 if rx.changed().await.is_err() {
@@ -548,7 +556,16 @@ pub async fn serve(st: Arc<AppState>, opts: Options, listener: tokio::net::TcpLi
                 }
             }
         })
-        .await?;
+        .into_future();
+    // Quit must always end the process: connections still busy 5 s after stopping (a download, a slow answer) are
+    // closed by dropping the server.
+    tokio::select! {
+        r = server => r?,
+        _ = async {
+            let _ = stopped.wait_for(|stop| *stop).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        } => log::warn!(target: "hayabusa_gui", "connections still open 5 s after stopping: closed"),
+    }
     Ok(())
 }
 
