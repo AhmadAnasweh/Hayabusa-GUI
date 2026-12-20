@@ -2,8 +2,9 @@
 # Hayabusa compiled in; double-click opens the UI in the default browser), dist\soc-server.exe (the same server as a
 # command line tool for scripts and tests) and dist\rules (community Sigma packs + the analyst's custom rule folder).
 # The web UI is built first: the launcher embeds frontend\dist.
-# Usage: powershell -ExecutionPolicy Bypass -File scripts\build.ps1 [-SkipFrontend]
-param([switch]$SkipFrontend)
+# Usage: powershell -ExecutionPolicy Bypass -File scripts\build.ps1 [-SkipFrontend] [-SkipBundle]
+#   -SkipBundle: reuse target\hayabusa-bundle.zip (staging 5,000 rule files is slow on a hard disk with on-access AV scanning)
+param([switch]$SkipFrontend, [switch]$SkipBundle)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'env.ps1')
@@ -23,13 +24,17 @@ Copy-Item (Join-Path $Root 'rules\soc-tool') $own -Recurse
 # 2. Bundle zip (rules/.git kept only for HEAD/refs, which record the rules commit)
 $stage = Join-Path $Root 'target\hayabusa-stage'
 $zip = Join-Path $Root 'target\hayabusa-bundle.zip'
-if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-New-Item -ItemType Directory -Force (Join-Path $Root 'target') | Out-Null
-robocopy (Join-Path $Root 'vendor\hayabusa') $stage /E /XD objects logs hooks /NFL /NDL /NJH /NJS /NP | Out-Null
-if (Test-Path $zip) { Remove-Item $zip -Force }
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
-Write-Host ("Hayabusa bundle: {0:N1} MB" -f ((Get-Item $zip).Length / 1MB))
+if ($SkipBundle -and (Test-Path $zip)) {
+    Write-Host ("Hayabusa bundle reused: {0:N1} MB" -f ((Get-Item $zip).Length / 1MB))
+} else {
+    if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+    New-Item -ItemType Directory -Force (Join-Path $Root 'target') | Out-Null
+    robocopy (Join-Path $Root 'vendor\hayabusa') $stage /E /XD objects logs hooks /NFL /NDL /NJH /NJS /NP | Out-Null
+    if (Test-Path $zip) { Remove-Item $zip -Force }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
+    Write-Host ("Hayabusa bundle: {0:N1} MB" -f ((Get-Item $zip).Length / 1MB))
+}
 
 # 3. Frontend
 if (-not $SkipFrontend) {
@@ -50,10 +55,19 @@ if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 
 # 5. dist\ (a running exe would lock the file). Only this script's own outputs are replaced:
 #    anything else in dist\ (cases, notes, the analyst's rules\custom) is left alone.
-Get-Process Hayabusa-GUI, soc-app, soc-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$Root\*" } | Stop-Process -Force
 $dist = Join-Path $Root 'dist'
+$running = @(Get-Process Hayabusa-GUI, soc-app, soc-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dist\*" })
+$running | Stop-Process -Force
+# a stopped process releases its exe a moment later (and an on-access scanner may hold it briefly): wait, then retry
+$running | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force (Join-Path $dist 'licenses') | Out-Null
-foreach ($old in 'Hayabusa-GUI.exe', 'soc-server.exe', 'SHA256SUMS.txt') { $f = Join-Path $dist $old; if (Test-Path $f) { Remove-Item $f -Force } }
+foreach ($old in 'Hayabusa-GUI.exe', 'soc-server.exe', 'SHA256SUMS.txt') {
+    $f = Join-Path $dist $old
+    for ($try = 1; Test-Path $f; $try++) {
+        try { Remove-Item $f -Force -ErrorAction Stop }
+        catch { if ($try -ge 20) { throw "cannot replace $f (still in use): $_" }; Start-Sleep -Milliseconds 500 }
+    }
+}
 Copy-Item (Join-Path $Root 'target\release\soc-app.exe') (Join-Path $dist 'Hayabusa-GUI.exe')
 Copy-Item (Join-Path $Root 'target\release\soc-server.exe') (Join-Path $dist 'soc-server.exe')
 # the browser is the UI now: no WebView2 runtime or loader DLL

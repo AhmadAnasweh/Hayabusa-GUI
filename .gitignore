@@ -48,3 +48,4 @@ __pycache__/
 
 # Session handover notes: name client cases and local machine details, never committed
 /handover/
+/reports/e2e-results.json
