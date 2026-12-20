@@ -17,10 +17,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+// the light palette of frontend/src/lib/format.ts (SEV_LIGHT): reports are light documents
 pub const LEVEL_COLORS: [(&str, &str); 6] = [
-    ("critical", "#d6336c"),
-    ("high", "#f76707"),
-    ("medium", "#e6a700"),
+    ("critical", "#d42a6a"),
+    ("high", "#f0621a"),
+    ("medium", "#d6a600"),
     ("low", "#3b82f6"),
     ("informational", "#8b95a7"),
     ("unknown", "#5f6b7d"),
@@ -168,7 +169,7 @@ fn timeline_svg(alerts: &[Value]) -> String {
 }
 
 const REPORT_CSS: &str = r#"
-:root{--bg:#fff;--fg:#1d2430;--mut:#5b6575;--line:#dde2ea;--card:#f6f8fb;--crit:#d6336c;--high:#f76707;--med:#e6a700;--low:#3b82f6;--info:#8b95a7}
+:root{--bg:#fff;--fg:#1d2430;--mut:#5b6575;--line:#dde2ea;--card:#f6f8fb;--crit:#d42a6a;--high:#f0621a;--med:#d6a600;--low:#3b82f6;--info:#8b95a7}
 *{box-sizing:border-box}body{font:13px/1.45 "Segoe UI",system-ui,sans-serif;color:var(--fg);background:var(--bg);margin:0;padding:24px 32px;max-width:1400px}
 h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;border-bottom:2px solid var(--line);padding-bottom:4px;margin-top:28px}h3{font-size:14px}
 .sub{color:var(--mut)}.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}.card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:10px}
