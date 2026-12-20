@@ -3,7 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost" />
+    <!-- The Content-Security-Policy is the local server's response header (crates/server/src/lib.rs, CSP). A second policy
+         here would be enforced as well and must not be added: it blocked the blob: image of the timeline PNG export. -->
     <title>Hayabusa GUI</title>
   </head>
   <body>
