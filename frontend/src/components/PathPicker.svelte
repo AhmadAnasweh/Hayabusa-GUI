@@ -35,12 +35,12 @@
   }
 </script>
 
-<span class="row">
+<!-- a browser page cannot learn the path of a dropped file: typing / pasting a path is always offered (compact: it
+     wraps onto its own line instead of being left out) -->
+<span class="row" style="flex-wrap:wrap">
   <button class="btn" onclick={open} title={help || label}>{label}</button>
-  {#if !compact}
-    <input type="text" placeholder="or type / paste a path" bind:value={typed} style="width:260px" aria-label="{label}: path" onkeydown={(e) => e.key === 'Enter' && typed && (onpick([typed]), (typed = ''))} />
-    <button class="btn small" disabled={!typed} onclick={() => { onpick([typed]); typed = ''; }}>{action}</button>
-  {/if}
+  <input type="text" placeholder="or type / paste a path" bind:value={typed} style={compact ? 'flex:1;min-width:160px' : 'width:260px'} aria-label="{label}: path" onkeydown={(e) => e.key === 'Enter' && typed && (onpick([typed]), (typed = ''))} />
+  <button class="btn small" disabled={!typed} onclick={() => { onpick([typed]); typed = ''; }}>{action}</button>
 </span>
 
 {#if browsing && listing}

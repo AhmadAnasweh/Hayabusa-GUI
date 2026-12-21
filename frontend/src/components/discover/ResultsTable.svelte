@@ -25,8 +25,10 @@
     onsurrounding: (id: number) => void;
     anchorId?: number | null;
     loading?: boolean;
+    /** changes with the search request: expanded rows and the cursor belong to one result */
+    resetKey?: string;
   }
-  let { total, rows, need, columns, fields, hl, onsort, oncolumns, onfilter, onexists, onsurrounding, anchorId = null, loading = false }: Props = $props();
+  let { total, rows, need, columns, fields, hl, onsort, oncolumns, onfilter, onexists, onsurrounding, anchorId = null, loading = false, resetKey = '' }: Props = $props();
 
   const ROW = 30;
   const DEFAULT_W: Record<string, number> = { Level: 92, Computer: 170, Host: 150, RuleTitle: 320, EventID: 76, RecordID: 90, MitreTactics: 160, MitreTags: 150, Details: 460, Channel: 170, Phase: 140, Verdict: 110, Note: 220 };
@@ -44,7 +46,8 @@
   let lastClick = -1;
 
   // reset when the result changes
-  let resultKey = $derived(`${total}`);
+  // a new search with the same number of hits is still another result (its row 0 is another detection)
+  let resultKey = $derived(`${total}|${resetKey}`);
   $effect(() => {
     void resultKey;
     expanded = {};

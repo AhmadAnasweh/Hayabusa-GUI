@@ -258,7 +258,7 @@
     </div>
     <div class="main" class:nofields={!sidebar}>
       {#if sidebar}<FieldList {fields} {columns} request={request} ontoggle={toggleColumn} {total} />{/if}
-      <ResultsTable total={total ?? 0} {rows} {need} {columns} {fields} {hl} onsort={sort} oncolumns={setColumns} onfilter={filter} onexists={exists} onsurrounding={(id) => { surrounding = { id, before: 10, after: 10, sameHost: false }; }} {loading} />
+      <ResultsTable total={total ?? 0} {rows} {need} {columns} {fields} {hl} onsort={sort} oncolumns={setColumns} onfilter={filter} onexists={exists} onsurrounding={(id) => { surrounding = { id, before: 10, after: 10, sameHost: false }; }} {loading} resetKey={JSON.stringify(request)} />
     </div>
   {/if}
 </div>
