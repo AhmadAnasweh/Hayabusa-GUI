@@ -94,6 +94,7 @@ export const test = base.extend<{ hg: Hg; caseName: string }>({
         fs.mkdirSync(dirOut, { recursive: true });
         const slug = (x: string) => x.toLowerCase().replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '');
         const file = path.join(dirOut, `${slug(ti.title).slice(0, 48)}--${String(n).padStart(2, '0')}-${slug(name)}.png`);
+        await page.waitForTimeout(500); // the timeline graphic animates re-layouts for 450 ms: picture the settled state
         if (opts.el) await opts.el.screenshot({ path: file });
         else await page.screenshot({ path: file, fullPage: !!opts.fullPage });
         await ti.attach(name, { path: file, contentType: 'image/png' });
