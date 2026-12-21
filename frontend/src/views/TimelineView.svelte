@@ -60,7 +60,13 @@
   const plotW = $derived(Math.max(50, width - LEFT - RIGHT));
   const x = (ts: number) => LEFT + ((ts - lo) / (hi - lo)) * plotW;
   const tsAt = (px: number) => lo + ((px - LEFT) / plotW) * (hi - lo);
-  const laneY = (l: string) => AXIS + DENS + Math.max(0, lanes.indexOf(l)) * LANE + LANE / 2;
+  // computed once per data change, not per frame: a lookup in an array of ~1,000 lanes for each of ~100,000 markers
+  // made every frame of a brush drag take ~200 ms
+  const laneIdx = $derived(new Map(lanes.map((l, i) => [l, i])));
+  const laneLevel = $derived(new Map<string, number>(((data?.lanes ?? []) as any[]).map((x) => [x.lane, x.level])));
+  const sortedItems = $derived(data?.mode === 'items' ? [...data.items].sort((a: any, b: any) => a.level - b.level) : []);
+  const sortedBins = $derived(data && data.mode !== 'items' ? [...data.bins].sort((a: any, b: any) => a.level - b.level) : []);
+  const laneY = (l: string) => AXIS + DENS + (laneIdx.get(l) ?? 0) * LANE + LANE / 2;
   const off = (host: string) => (applyOffsets && data?.offsets?.[host]) || 0;
 
   async function fetchView(from: number | null, to: number | null) {
@@ -166,6 +172,10 @@
     g.fillStyle = panel;
     g.fillRect(0, 0, width, height);
     hits = [];
+    // only lanes in (or next to) the visible part are drawn and hit-tested: with ~1,000 hosts a frame drew every
+    // lane's markers, and a brush drag stuttered (213 ms frames on 569k detections)
+    const vTop = scrollY + AXIS + DENS - LANE, vBot = scrollY + viewH + LANE;
+    const onScreen = (py: number) => py >= vTop && py <= vBot;
     g.font = '11px Segoe UI, sans-serif';
     g.textBaseline = 'middle';
     // lanes
@@ -174,7 +184,7 @@
       if (y + LANE < scrollY + AXIS + DENS - LANE || y > scrollY + viewH + LANE) return;
       g.strokeStyle = line;
       g.beginPath(); g.moveTo(0, y + LANE); g.lineTo(width, y + LANE); g.stroke();
-      const lv = data.lanes.find((x: any) => x.lane === l)?.level ?? 0;
+      const lv = laneLevel.get(l) ?? 0;
       g.fillStyle = sev(lv).color;
       g.fillRect(0, y + 3, 3, LANE - 6);
       g.fillStyle = fg;
@@ -186,19 +196,19 @@
     if (showKey && laneMode === 'host') {
       g.fillStyle = mut;
       for (const k of data.key_events ?? []) {
-        if (!lanes.includes(k.host)) continue;
+        if (!laneIdx.has(k.host)) continue;
         const px = x(k.ts + off(k.host)), py = laneY(k.host) + 7;
-        if (px < LEFT - 4 || px > width) continue;
+        if (px < LEFT - 4 || px > width || !onScreen(py)) continue;
         g.beginPath(); g.moveTo(px, py - 3); g.lineTo(px + 3, py); g.lineTo(px, py + 3); g.lineTo(px - 3, py); g.closePath(); g.fill();
         hits.push({ x: px, y: py, r: 5, kind: 'key', ref: k });
       }
     }
     // detections: individual markers, or aggregated squares that count every detection of their bin
     if (data.mode === 'items') {
-      const items = [...data.items].sort((a: any, b: any) => a.level - b.level);
+      const items = sortedItems;
       for (const it of items) {
         const px = x(it.ts + off(it.host)), py = laneY(it.lane) - 2;
-        if (px < LEFT - 4 || px > width) continue;
+        if (px < LEFT - 4 || px > width || !onScreen(py)) continue;
         const r = 2.5 + Math.max(0, it.level - 1) * 0.9;
         const m = inv.marks[it.id];
         if (m?.phase) {
@@ -214,11 +224,11 @@
       }
     } else {
       const w = data.bin_width;
-      const rows = [...data.bins].sort((a: any, b: any) => a.level - b.level);
+      const rows = sortedBins;
       for (const b of rows) {
         const t = data.from_ts + b.bin * w + w / 2;
         const px = x(t), py = laneY(b.lane) - 2;
-        if (px < LEFT - 12 || px > width + 12) continue;
+        if (px < LEFT - 12 || px > width + 12 || !onScreen(py)) continue;
         const r = Math.min(LANE / 2 - 2, 2 + Math.log2(1 + b.n));
         g.fillStyle = sev(b.level).color;
         g.globalAlpha = 0.88;
@@ -233,7 +243,7 @@
       g.strokeStyle = LINK_COLOR;
       g.lineWidth = 1.5;
       for (const l of data.links ?? []) {
-        if (!lanes.includes(l.src_host) || !lanes.includes(l.dst_host)) continue;
+        if (!laneIdx.has(l.src_host) || !laneIdx.has(l.dst_host)) continue;
         const px = x(l.ts + off(l.src_host)), y1 = laneY(l.src_host), y2 = laneY(l.dst_host);
         if (px < LEFT || px > width) continue;
         g.beginPath(); g.moveTo(px, y1); g.lineTo(px, y2); g.stroke();
@@ -318,7 +328,8 @@
     }
     // test hook: marker positions for the GUI test (read-only)
     (window as any).__socTimeline = {
-      hits: hits.map((h) => ({ x: h.x, y: h.y, kind: h.kind, id: h.ref.id ?? h.ref.uid, ts: h.ref.ts, lane: h.ref.lane, n: h.ref.n, t0: h.ref.t0, t1: h.ref.t1 })),
+      // the marker list only for the GUI tests (they set window.__hgTest): building it every frame costs time
+      hits: (window as any).__hgTest ? hits.map((h) => ({ x: h.x, y: h.y, kind: h.kind, id: h.ref.id ?? h.ref.uid, ts: h.ref.ts, lane: h.ref.lane, n: h.ref.n, t0: h.ref.t0, t1: h.ref.t1 })) : [],
       lanes: [...lanes], mode: data.mode, lo, hi, dataLo, dataHi, scrollY, viewH, plotLeft: LEFT, plotW, axisH: AXIS + DENS, laneH: LANE,
       total: data.total, hover: hoverPx, sel: sel ? { a: sel.a, b: sel.b } : null,
     };
