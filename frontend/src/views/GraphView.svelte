@@ -3,7 +3,8 @@
   // Four drawings of the same aggregated connection data (zones, attack flow, host-centric, matrix) plus
   // the original entity graph. Layouts are deterministic so the picture does not change between loads.
   import { onMount } from 'svelte';
-  import cytoscape from 'cytoscape';
+  import type cytoscape from 'cytoscape';
+  import { loadCytoscape } from '../lib/cy';
   import { app, toast, load as loadData, peek, go, useTab, prefs, shared } from '../lib/state.svelte';
   import { SEV, fmtTs, fmtNum, protoColor, PROTO_ORDER, PROTO_OTHER, sev } from '../lib/format';
   import TimeWindow from '../components/TimeWindow.svelte';
@@ -230,7 +231,8 @@
     return pos;
   }
 
-  function draw() {
+  async function draw() {
+    const cytoscapeLib = await loadCytoscape();
     if (!el || !data || mode === 'matrix' || mode === 'entity') return;
     if (mode === 'radial' && (!focus || data.__for?.focus !== focus)) return;
     if (mode !== 'radial' && data.__for?.mode === 'radial') return;
@@ -283,7 +285,7 @@
       return;
     }
     const fg = css('--fg'), mut = css('--mut'), bg = css('--panel'), line2 = css('--line2');
-    cy = cytoscape({
+    cy = cytoscapeLib({
       container: el, elements: els, layout: { name: 'preset', padding: 40 }, wheelSensitivity: 0.25, minZoom: 0.05, maxZoom: 3,
       style: [
         { selector: 'node', style: { 'background-opacity': 0, 'background-image': 'data(icon)', 'background-fit': 'contain', 'background-clip': 'none', shape: 'rectangle', width: 'data(w)', height: 'data(h)', label: 'data(label)', 'font-size': 11, color: fg, 'text-valign': 'bottom', 'text-margin-y': 4, 'text-wrap': 'wrap', 'text-max-width': '170px', 'border-width': 0, 'min-zoomed-font-size': 6, 'text-background-color': bg, 'text-background-opacity': 0.75, 'text-background-padding': '1px', 'text-background-shape': 'roundrectangle' } },

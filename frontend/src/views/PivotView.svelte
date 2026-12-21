@@ -4,7 +4,8 @@
   // with its role on each host; below it: when, which rules detected activity involving it, related values
   // to pivot to, and the events and detections themselves. A lookup over the case, not a detection.
   import { untrack } from 'svelte';
-  import cytoscape from 'cytoscape';
+  import type cytoscape from 'cytoscape';
+  import { loadCytoscape } from '../lib/cy';
   import { app, toast, load as loadData, peek, openDetail, drill, go, useTab, valueMenu, prefs, shared } from '../lib/state.svelte';
   import { parseTs } from '../lib/format';
   import { call } from '../lib/api';
@@ -203,7 +204,8 @@
     }
     return { pos, outer: r0 + Math.max(0, k - 1) * gap };
   };
-  function draw() {
+  async function draw() {
+    const cytoscapeLib = await loadCytoscape();
     if (!el || !data) return;
     if (el.clientWidth === 0 || el.clientHeight === 0) { requestAnimationFrame(draw); return; }
     const inner = ring(lit, lit.length <= 6 ? 170 : 220, 140, 140);
@@ -220,7 +222,7 @@
     const fg = getComputedStyle(document.documentElement).getPropertyValue('--fg').trim();
     const mut = getComputedStyle(document.documentElement).getPropertyValue('--mut').trim();
     const bg = getComputedStyle(document.documentElement).getPropertyValue('--panel').trim();
-    cy = cytoscape({
+    cy = cytoscapeLib({
       container: el, elements: els, layout: { name: 'preset', padding: 30 }, wheelSensitivity: 0.25, minZoom: 0.1, maxZoom: 3,
       style: [
         { selector: 'node', style: { 'background-opacity': 0, 'background-image': 'data(icon)', 'background-fit': 'contain', 'background-clip': 'none', shape: 'rectangle', width: 'data(w)', height: 'data(h)', label: 'data(label)', 'font-size': 14, color: fg, 'text-valign': 'bottom', 'text-margin-y': 4, 'text-background-color': bg, 'text-background-opacity': 0.8, 'text-background-padding': '1px', 'text-background-shape': 'roundrectangle', 'min-zoomed-font-size': 6 } },

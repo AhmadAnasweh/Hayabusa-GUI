@@ -1,12 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import cytoscape from 'cytoscape';
-  import fcose from 'cytoscape-fcose';
+  import type cytoscape from 'cytoscape';
+  import { loadCytoscape } from '../lib/cy';
   import { call } from '../lib/api';
   import { app, drill, openDetail, toast, prefs, shared } from '../lib/state.svelte';
   import { SEV, LINK_COLOR, OBSERVED_COLOR, fmtTs, sev } from '../lib/format';
 
-  try { cytoscape.use(fcose); } catch { /* already registered */ }
 
   const KINDS = [
     { id: 'host', label: 'Hosts', shape: 'round-rectangle', help: 'Endpoints (Computer field or folder name)' },
@@ -64,8 +63,9 @@
       for (const e of d.edges) els.push({ data: { ...e, id: e.id, source: 'n' + e.source, target: 'n' + e.target, w: Math.min(8, 1 + Math.log2(1 + e.count)), color: e.style === 'detection' ? sev(e.level).color : OBSERVED_COLOR } });
       for (const l of d.links) els.push({ data: { ...l, id: l.id, source: 'n' + l.source, target: 'n' + l.target, w: 2.5, color: LINK_COLOR } });
       info = `${d.nodes.length} nodes · ${d.edges.length} edges · ${d.links.length} analyst-view links${d.truncated ? ` · limited to ${maxEdges} edges (strongest detections first). Narrow by time range or types.` : ''}`;
+      const cytoscapeLib = await loadCytoscape();
       cy?.destroy();
-      cy = cytoscape({ container: el, elements: els, style: style(), wheelSensitivity: 0.25, minZoom: 0.05, maxZoom: 4 });
+      cy = cytoscapeLib({ container: el, elements: els, style: style(), wheelSensitivity: 0.25, minZoom: 0.05, maxZoom: 4 });
       runLayout();
       bind();
       (window as any).__socCy = cy; // test hook (read-only use in the GUI test)

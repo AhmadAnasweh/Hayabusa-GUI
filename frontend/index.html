@@ -6,9 +6,22 @@
     <!-- The Content-Security-Policy is the local server's response header (crates/server/src/lib.rs, CSP). A second policy
          here would be enforced as well and must not be added: it blocked the blob: image of the timeline PNG export. -->
     <title>Hayabusa GUI</title>
+    <!-- immediate feedback while the application bundle loads (plain HTML/CSS: no script runs before the app); the
+         boot screen hides itself as soon as the app has rendered into #app -->
+    <style>
+      html, body { margin: 0; height: 100%; background: #0f141b; }
+      #boot { position: fixed; inset: 0; display: grid; place-items: center; font: 15px/1.5 "Segoe UI", system-ui, sans-serif; color: #c9d3e0; background: #0f141b; }
+      #boot b { color: #e4e9f0; }
+      #boot .logo { display: inline-block; background: #4aa3ff; color: #0f141b; font-weight: 800; border-radius: 4px; padding: 0 7px; margin-right: 6px; }
+      #boot .bar { width: 220px; height: 3px; margin: 14px auto 0; background: #243045; border-radius: 2px; overflow: hidden; }
+      #boot .bar i { display: block; width: 40%; height: 100%; background: #4aa3ff; animation: boot 1.1s ease-in-out infinite; }
+      @keyframes boot { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
+      #app:not(:empty) ~ #boot { display: none; }
+    </style>
   </head>
   <body>
     <div id="app"></div>
+    <div id="boot" role="status" aria-live="polite"><div><span class="logo">H</span><b>Hayabusa GUI</b> is starting…<div class="bar"><i></i></div></div></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
