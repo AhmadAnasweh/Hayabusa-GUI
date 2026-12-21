@@ -183,6 +183,8 @@ test.describe('Scenarios', () => {
     await c.getByRole('button', { name: 'Close case' }).click();
     // without a case the Cases page is the whole work area (not a page pane)
     const f = hg.page.locator('main.work');
+    await hg.page.waitForTimeout(1500);
+    await expect(hg.page.locator('.toast.error'), 'no error after closing the case').toHaveCount(0);
     await f.getByLabel('Name of the imported case').fill('Colleague import');
     await f.getByLabel('Choose where to save it…: path').fill(CASES);
     await f.getByLabel('Choose where to save it…: path').press('Enter');
