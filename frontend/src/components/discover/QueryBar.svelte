@@ -82,8 +82,12 @@
     }, 220);
   }
 
+  // every completion request has a number: one that answers after Escape, Enter or newer typing is dropped (a late
+  // value lookup used to reopen the list after Escape, and Enter then inserted a value instead of searching)
+  let acSeq = 0;
   async function complete() {
     if (!ta) return;
+    const my = ++acSeq;
     const cur = ta.selectionStart ?? draft.length;
     ctx = completionContext(draft, cur, shared.search.lang);
     const c = ctx;
@@ -111,6 +115,7 @@
         /* unknown field: no values */
       }
     }
+    if (my !== acSeq) return;
     sugg = focused ? list : [];
     sel = 0;
   }
@@ -133,6 +138,7 @@
   }
 
   function submit() {
+    acSeq++;
     sugg = [];
     lastApplied = draft;
     onsubmit(draft);
@@ -142,6 +148,8 @@
   }
 
   function key(e: KeyboardEvent) {
+    // Escape also cancels a lookup that has not answered yet (the list is not open yet)
+    if (e.key === 'Escape') acSeq++;
     if (sugg.length) {
       if (e.key === 'ArrowDown') { sel = (sel + 1) % sugg.length; e.preventDefault(); return; }
       if (e.key === 'ArrowUp') { sel = (sel - 1 + sugg.length) % sugg.length; e.preventDefault(); return; }

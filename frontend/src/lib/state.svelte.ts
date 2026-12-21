@@ -209,6 +209,8 @@ export function setTz(t: Tz) {
 }
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 export function toast(text: string, kind: 'info' | 'error' | 'ok' = 'info', action?: { label: string; run: () => void }) {
+  // a page still mounted after "Close case" may ask for data once more: "no case open" is not an error to show
+  if (kind === 'error' && /^(Error: )?no_case\b/.test(text)) return;
   app.toast = { text: text.replace(/^Error: /, ''), kind, action };
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (app.toast = null), kind === 'error' ? 9000 : action ? 7000 : 4000);
