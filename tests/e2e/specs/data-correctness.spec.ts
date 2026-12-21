@@ -32,8 +32,8 @@ async function readRaw(caseDir: string, sampleSize = 50): Promise<Raw> {
       raw.levels[o.Level] = (raw.levels[o.Level] ?? 0) + 1;
       raw.computers[o.Computer] = (raw.computers[o.Computer] ?? 0) + 1;
       for (const t of o.MitreTactics ?? []) raw.tactics[t] = (raw.tactics[t] ?? 0) + 1;
-      if (o.Timestamp < raw.min) raw.min = o.Timestamp;
-      if (o.Timestamp > raw.max) raw.max = o.Timestamp;
+      if (raw.min === '9999' || usOf(o.Timestamp) < usOf(raw.min)) raw.min = o.Timestamp;
+      if (raw.max === '0000' || usOf(o.Timestamp) > usOf(raw.max)) raw.max = o.Timestamp;
       // reservoir sample (only lines that can be looked up exactly)
       if (typeof o.RecordID === 'number' && o.Computer && o.RuleTitle) {
         const k = raw.sample.length < sampleSize ? raw.sample.length : Math.floor(rnd() * raw.n);
@@ -44,6 +44,12 @@ async function readRaw(caseDir: string, sampleSize = 50): Promise<Raw> {
   return raw;
 }
 
+/** Hayabusa's ISO time in microseconds since 1970 (keeps all six fraction digits). */
+function usOf(t: string): number {
+  const m = /^(.*?:\d\d)(?:\.(\d+))?Z$/.exec(t);
+  if (!m) return Date.parse(t) * 1000;
+  return Date.parse(m[1] + 'Z') * 1000 + Number((m[2] ?? '').padEnd(6, '0').slice(0, 6));
+}
 const q = (s: string) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 const norm = (v: unknown) => (Array.isArray(v) ? v.join(' ¦ ') : typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? '')).replace(/\s+/g, ' ').trim();
 
@@ -58,8 +64,8 @@ async function compareCounts(hg: Hg, raw: Raw) {
   // first and last detection
   const first = (await hg.api('discover.search', { query: '', lang: 'kql', filters: [], offset: 0, limit: 1, sort_field: '', sort_dir: 'asc', tz_offset_min: 0 })).rows[0];
   const last = (await hg.api('discover.search', { query: '', lang: 'kql', filters: [], offset: 0, limit: 1, sort_field: '', sort_dir: 'desc', tz_offset_min: 0 })).rows[0];
-  expect(first.Timestamp).toBe(raw.min);
-  expect(last.Timestamp).toBe(raw.max);
+  expect(first.ts, `first detection ${raw.min}`).toBe(usOf(raw.min));
+  expect(last.ts, `last detection ${raw.max}`).toBe(usOf(raw.max));
 }
 
 /** Look one raw line up in the Search page, expand it and compare what the GUI shows. */
@@ -69,7 +75,9 @@ async function compareRow(hg: Hg, o: any) {
   expect(n, `lookup ${query}`).toBeGreaterThanOrEqual(1);
   // the row with the same timestamp
   const rows = (await hg.api('discover.search', { query, lang: 'kql', filters: [], offset: 0, limit: 50, sort_field: '', sort_dir: 'desc', tz_offset_min: 0 })).rows as any[];
-  const i = rows.findIndex((r) => r.Timestamp === o.Timestamp);
+  // the same instant to the microsecond (the GUI shows Hayabusa's time normalised: 18:36:55Z = 18:36:55.000000Z)
+  const want = usOf(o.Timestamp);
+  const i = rows.findIndex((r) => r.ts === want);
   expect(i, `a result with Timestamp ${o.Timestamp}`).toBeGreaterThanOrEqual(0);
   await row(hg, i).getByRole('button', { name: 'Expand' }).click();
   const doc = hg.pane().getByRole('region', { name: 'Detection details' });
@@ -81,7 +89,7 @@ async function compareRow(hg: Hg, o: any) {
     if (o[f] === undefined) continue;
     expect(norm(kv[f]), `${f} of record ${o.RecordID}`).toBe(norm(o[f]));
   }
-  expect(kv.Timestamp?.startsWith(o.Timestamp), `Timestamp ${o.Timestamp} shown as ${kv.Timestamp}`).toBe(true);
+  expect(kv.Timestamp ?? '', `Timestamp ${o.Timestamp} shown as ${kv.Timestamp}`).toContain(new Date(Math.floor(want / 1000)).toISOString().slice(0, 19).replace('T', ' '));
   for (const t of o.MitreTactics ?? []) expect(kv.MitreTactics ?? '').toContain(t);
   // every Details value is shown (as its own row)
   for (const [k, v] of Object.entries(o.Details ?? {})) {

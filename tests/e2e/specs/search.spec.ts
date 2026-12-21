@@ -5,7 +5,7 @@
 // (Table / JSON, copy value), surrounding events, history, saved searches, presets, highlighting, CSV / JSONL export.
 import * as fs from 'fs';
 import { test, expect, Hg } from '../lib/fixtures';
-import { search, hitCount, row, menuPick, answerDialog } from '../lib/ui';
+import { search, hitCount, row, menuPick, answerDialog, submitAndWait } from '../lib/ui';
 
 /** total of the same request through the API (what the UI must show) */
 async function apiTotal(hg: Hg, query: string, lang: 'kql' | 'lucene' = 'kql', extra: Record<string, unknown> = {}): Promise<number> {
@@ -64,7 +64,7 @@ test.describe('Search', () => {
     await expect(fix).toBeVisible();
     await fix.click();
     await expect(input).toHaveValue('Level:crit');
-    await input.press('Enter');
+    await submitAndWait(hg, () => input.press('Enter'));
     expect(await hitCount(hg)).toBe(SAMPLE.crit);
     // a value that does not exist: a hint instead of an empty page
     await search(hg, 'Computer:dc011');

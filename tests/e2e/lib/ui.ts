@@ -45,14 +45,22 @@ export async function search(hg: Hg, q: string, lang: 'kql' | 'lucene' = 'kql'):
   await input.click();
   await input.fill(q);
   await input.press('Escape'); // close suggestions so Enter submits
-  await input.press('Enter');
+  await submitAndWait(hg, () => input.press('Enter'));
   return hitCount(hg);
+}
+
+/** Do something that runs a search and wait for that search's answer (the old count may still show until then). */
+export async function submitAndWait(hg: Hg, act: () => Promise<unknown>) {
+  const done = hg.page.waitForResponse((r) => r.url().endsWith('/api/discover.search') && (r.request().postData() ?? '').includes('"histogram":true'), { timeout: 60_000 });
+  await act();
+  await done;
 }
 
 /** The settled hit count of the Search page. */
 export async function hitCount(hg: Hg): Promise<number> {
   const pane = hg.pane();
   const hc = pane.getByTestId('hit-count');
+  await hg.page.waitForTimeout(150); // let a search that was just started show its "updating" state
   await expect(hc).not.toHaveText('…', { timeout: 60_000 });
   await expect(pane.locator('.hist .hh', { hasText: 'updating' })).toHaveCount(0, { timeout: 60_000 });
   return Number((await hc.locator('b').innerText()).replace(/,/g, ''));
