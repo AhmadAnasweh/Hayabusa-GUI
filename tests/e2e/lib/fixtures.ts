@@ -66,6 +66,8 @@ export const test = base.extend<{ hg: Hg; caseName: string }>({
     const st = await s.call('status');
     if (!st.case || path.resolve(st.case.dir).toLowerCase() !== dir.toLowerCase()) await s.call('case.open', { dir });
     await resetState(s);
+    // test mode: the Detection timeline publishes its marker list (window.__socTimeline.hits) for the specs
+    await context.addInitScript(() => { (window as any).__hgTest = true; });
     page.on('dialog', (d) => d.accept().catch(() => {}));
     // every uncaught exception in the page fails the test (an effect loop, a TypeError ...)
     const pageErrors: string[] = [];

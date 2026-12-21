@@ -7,7 +7,7 @@ import * as path from 'path';
 import { test, expect, Hg } from '../lib/fixtures';
 import { CASES, DATA } from '../lib/env';
 import { EDGE_FILES, makeEdgeData } from '../lib/edge-data';
-import { search, row, menuPick, answerDialog, marks, tlEntries, tlBoxes, hitCount } from '../lib/ui';
+import { search, row, menuPick, answerDialog, marks, tlEntries, tlBoxes, hitCount, revealLane } from '../lib/ui';
 
 const qv = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
 
@@ -76,6 +76,8 @@ test.describe('Scenarios', () => {
     const tl = await hg.view('timeline');
     await expect(tl.getByTestId('tl-status')).toContainText('detections');
     await hg.page.waitForTimeout(800);
+    const lane = ((await hg.page.evaluate(() => (window as any).__socTimeline)).lanes as string[]).find((l) => l.toUpperCase() === H.toUpperCase())!;
+    await revealLane(hg.page, lane); // squares are drawn for lanes in view only
     const t = await hg.page.evaluate(() => (window as any).__socTimeline);
     const bin = t.hits.filter((h: any) => h.kind === 'bin' && String(h.lane).toUpperCase() === H.toUpperCase()).sort((a: any, b: any) => a.x - b.x).pop();
     expect(bin, 'a square on the IE10WIN7 lane').toBeDefined();

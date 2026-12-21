@@ -5,6 +5,7 @@
 // Data: the public hayabusa-sample-evtx case (68 hosts, 40,653 detections over several years).
 import { test, expect, Hg } from '../lib/fixtures';
 import type { Locator, Page } from '@playwright/test';
+import { revealLane } from '../lib/ui';
 
 type Hit = { x: number; y: number; kind: string; id?: number; ts?: number; lane?: string; n?: number; t0?: number; t1?: number };
 type TL = {
@@ -262,6 +263,8 @@ test.describe('Detection timeline interaction', () => {
     await pane.getByLabel('Range start').fill(fmtUtc(target.ts - 20e6));
     await pane.getByLabel('Range end').fill(fmtUtc(target.ts + 20e6));
     await pane.getByLabel('Range end').press('Enter');
+    await expect.poll(async () => (await tl(hg.page)).mode).toBe('items');
+    await revealLane(hg.page, target.lane); // markers are drawn for lanes in view only
     await expect.poll(async () => (await tl(hg.page)).hits.some((h) => h.id === target.id)).toBe(true);
     t = await settle(hg);
     ({ cb } = await boxes(canvas, wrap));

@@ -3,7 +3,7 @@
 // never applied without a click; marks shown on every page at once; un-marking and undo.
 // Required flow: mark in Search -> open Hayabusa Timeline -> the alerts are there, marked, coloured, placed. No extra steps.
 import { test, expect, Hg } from '../lib/fixtures';
-import { menuPick, menuItem, answerDialog, expectToast, search, row, apiRows, marks, tlEntries, avBlocked } from '../lib/ui';
+import { menuPick, menuItem, answerDialog, expectToast, search, row, apiRows, marks, tlEntries, avBlocked, revealLane } from '../lib/ui';
 
 const PHASES = ['Initial Access', 'Execution', 'Persistence', 'Privilege Escalation', 'Defense Evasion', 'Credential Access', 'Discovery', 'Lateral Movement', 'Collection', 'C2', 'Exfiltration', 'Impact', 'Post-Exploitation'];
 // export image colours (light theme, the default of the timeline image) — validated palette (handover §4)
@@ -212,6 +212,8 @@ test.describe('Marking', () => {
       await pane.getByLabel('Range end').fill(fmt(a.ts + 30e6));
       await pane.getByLabel('Range end').press('Enter');
       await expect.poll(async () => (await hg.page.evaluate(() => (window as any).__socTimeline?.mode))).toBe('items');
+      await revealLane(hg.page, a.lane);
+      await expect.poll(async () => hg.page.evaluate((id) => !!(window as any).__socTimeline.hits.find((h: any) => h.id === id), a.id)).toBe(true);
       const hit = await hg.page.evaluate((id) => (window as any).__socTimeline.hits.find((h: any) => h.id === id), a.id);
       const cb = (await pane.locator('canvas').boundingBox())!;
       await hg.page.mouse.click(cb.x + hit.x, cb.y + hit.y, { button: 'right' });

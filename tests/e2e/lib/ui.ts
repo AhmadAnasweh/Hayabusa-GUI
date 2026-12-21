@@ -118,3 +118,13 @@ export async function tlBoxes(page: Page): Promise<{ key: string; x: number; y: 
 export async function avBlocked(page: Page): Promise<boolean> {
   return (await page.locator('header button', { hasText: 'Antivirus blocked' }).count()) > 0;
 }
+
+/** Scroll the Detection timeline so that `lane` is in view (markers are drawn and listed for visible lanes only). */
+export async function revealLane(page: Page, lane: string) {
+  const pane = page.locator('.pane.active');
+  const t = await page.evaluate(() => (window as any).__socTimeline);
+  const i = (t?.lanes ?? []).indexOf(lane);
+  if (i < 0) return;
+  await pane.locator('.tl').evaluate((el, y) => (el.scrollTop = Math.max(0, y - el.clientHeight / 2)), t.axisH + i * t.laneH);
+  await page.waitForTimeout(300);
+}
