@@ -423,18 +423,18 @@ fn parse_csv(bytes: &[u8], rep: &mut FileReport, out: &mut Vec<Rec>) -> Result<(
                 }
                 let raw_s = String::from_utf8_lossy(raw).to_string();
                 let line = pos.line();
-                if rec.len() < headers.len().min(3) {
+                // Hayabusa writes every record with exactly the header's columns. Any other count cannot be matched to
+                // the header (a missing column in the middle would shift every later value into the wrong field), so
+                // the record is skipped and reported, never imported with garbled fields.
+                if rec.len() != headers.len() {
                     rep.skipped += 1;
                     if rep.errors.len() < 50 {
-                        rep.errors.push(json!({"line": line, "message": format!("only {} of {} columns (truncated record)", rec.len(), headers.len())}));
-                    }
-                    continue;
-                }
-                // the last record of a file cut off in the middle (no line end, columns missing)
-                if !ends_with_newline && end >= body.len() && rec.len() < headers.len() {
-                    rep.skipped += 1;
-                    if rep.errors.len() < 50 {
-                        rep.errors.push(json!({"line": line, "message": format!("truncated record at the end of the file ({} of {} columns)", rec.len(), headers.len())}));
+                        let msg = if !ends_with_newline && end >= body.len() && rec.len() < headers.len() {
+                            format!("truncated record at the end of the file ({} of {} columns)", rec.len(), headers.len())
+                        } else {
+                            format!("{} columns where the header has {}: a broken or shifted record, skipped", rec.len(), headers.len())
+                        };
+                        rep.errors.push(json!({"line": line, "message": msg}));
                     }
                     continue;
                 }
@@ -446,12 +446,6 @@ fn parse_csv(bytes: &[u8], rep: &mut FileReport, out: &mut Vec<Rec>) -> Result<(
                 match row_from_obj(&o, &raw_s, day_first) {
                     Ok((row, zoned)) => {
                         let mut r = Rec { row, off: (bom + start) as u64, len: raw.len() as u64, zoned };
-                        if rec.len() < headers.len() {
-                            // short record: kept, but reported (missing trailing columns)
-                            if rep.errors.len() < 50 {
-                                rep.errors.push(json!({"line": line, "message": format!("{} of {} columns; the missing ones are empty", rec.len(), headers.len()), "kept": true}));
-                            }
-                        }
                         r.row.raw = raw_s;
                         out.push(r);
                     }
@@ -676,6 +670,11 @@ not a time,Broken row,high,DC01,Sec,1,11,-,-,-\r\n\
         let p = tmp("timeline.csv", body.as_bytes());
         let (recs, rep, bytes) = parse_file(&p).unwrap();
         assert_eq!(rep.format, "csv");
+        // a record with a column missing in the middle is reported, not imported with shifted values
+        let shifted = "Timestamp,RuleTitle,Level,Computer,MitreTactics,MitreTags\n2021-11-09 06:36:45.123 +09:00,Good,high,A,LatMov,T1021\n2021-11-09 06:36:46.123 +09:00,Shifted,high,A,T1021\n";
+        let (r2, rep2, _) = parse_file(&tmp("shifted.csv", shifted.as_bytes())).unwrap();
+        assert_eq!((r2.len(), rep2.skipped), (1, 1), "{:?}", rep2.errors);
+        assert_eq!(r2[0].row.mitre_tactics, vec!["LatMov"]);
         assert_eq!(recs.len(), 3, "{:?}", rep.errors);
         assert_eq!(rep.skipped, 2);
         assert_eq!(recs[0].row.all_fields["IpAddress"], "10.0.0.5");
