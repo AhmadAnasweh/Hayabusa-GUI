@@ -48,8 +48,8 @@ if (-not $SkipFrontend) {
 }
 
 # 4. Rust: tests, then release builds
-cargo test -p soc-core --release
-if ($LASTEXITCODE -ne 0) { throw 'core tests failed' }
+cargo test -p soc-core -p soc-server --release
+if ($LASTEXITCODE -ne 0) { throw 'core / server tests failed' }
 cargo build --release -p soc-app -p soc-server
 if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 

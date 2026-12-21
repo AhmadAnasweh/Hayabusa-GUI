@@ -1,0 +1,112 @@
+// UI helpers shared by the specs: the right-click menu, the Search page, the Hayabusa Timeline graphic.
+import type { Locator, Page } from '@playwright/test';
+import { expect, Hg } from './fixtures';
+
+/** A menu item by its label (exact), in the main menu (level 0) or an open submenu (level 1, 2...). */
+export function menuItem(page: Page, label: string | RegExp, level = 0): Locator {
+  const box = level === 0 ? page.getByTestId('context-menu') : page.locator('.ctx.sub').nth(level - 1);
+  const lbl = typeof label === 'string' ? page.locator('.lbl').getByText(label, { exact: true }) : page.locator('.lbl').getByText(label);
+  return box.locator('button[role="menuitem"]').filter({ has: lbl });
+}
+
+/** Pick a path in the open right-click menu: ['Mark as phase', 'Initial Access']. */
+export async function menuPick(page: Page, path: (string | RegExp)[]) {
+  await expect(page.getByTestId('context-menu')).toBeVisible();
+  for (let i = 0; i < path.length; i++) {
+    const it = menuItem(page, path[i], i);
+    await expect(it, `menu item ${String(path[i])}`).toBeVisible();
+    if (i < path.length - 1) {
+      await it.hover();
+      await expect(page.locator('.ctx.sub').nth(i)).toBeVisible();
+    } else await it.click();
+  }
+  await expect(page.getByTestId('context-menu')).toHaveCount(0);
+}
+
+/** Answer the app's text dialog (notes, custom phase names, saved search names). */
+export async function answerDialog(page: Page, text: string) {
+  const dlg = page.locator('.modal.dlg');
+  await expect(dlg).toBeVisible();
+  const field = dlg.locator('textarea, input[type="text"]').first();
+  await field.fill(text);
+  await dlg.locator('button.primary').click();
+  await expect(dlg).toHaveCount(0);
+}
+
+export async function expectToast(page: Page, text: string | RegExp, kind: 'ok' | 'error' | 'info' = 'ok') {
+  await expect(page.locator(`.toast.${kind}`)).toContainText(text);
+}
+
+/** Run a query on the Search page and wait for the hit count. Returns the count. */
+export async function search(hg: Hg, q: string, lang: 'kql' | 'lucene' = 'kql'): Promise<number> {
+  const pane = await hg.view('search');
+  await pane.getByRole('group', { name: 'Query language' }).getByRole('button', { name: lang === 'kql' ? 'KQL' : 'Lucene', exact: true }).click();
+  const input = pane.getByTestId('query-input');
+  await input.click();
+  await input.fill(q);
+  await input.press('Escape'); // close suggestions so Enter submits
+  await input.press('Enter');
+  return hitCount(hg);
+}
+
+/** The settled hit count of the Search page. */
+export async function hitCount(hg: Hg): Promise<number> {
+  const pane = hg.pane();
+  const hc = pane.getByTestId('hit-count');
+  await expect(hc).not.toHaveText('…', { timeout: 60_000 });
+  await expect(pane.locator('.hist .hh', { hasText: 'updating' })).toHaveCount(0, { timeout: 60_000 });
+  return Number((await hc.locator('b').innerText()).replace(/,/g, ''));
+}
+
+/** A results row of the Search page by index (rendered rows only). */
+export function row(hg: Hg, i: number): Locator {
+  return hg.pane().locator(`.rt .row[data-row="${i}"]`);
+}
+
+/** The same rows through the API (ids in the UI's default order: newest first). */
+export async function apiRows(hg: Hg, query: string, n = 20, extra: Record<string, unknown> = {}): Promise<any[]> {
+  const r = await hg.api('discover.search', { query, lang: 'kql', filters: [], from_ts: null, to_ts: null, ids: null, sort_field: '', sort_dir: 'desc', tz_offset_min: 0, offset: 0, limit: n, histogram: false, ...extra });
+  return r.rows;
+}
+
+export async function marks(hg: Hg): Promise<Record<number, any>> {
+  const l = await hg.api('inv.list');
+  return Object.fromEntries((l.marks ?? []).map((m: any) => [m.alert_id, m]));
+}
+
+export type TlEntry = { key: string; label: string; x: number; y: number; fills: string[] };
+
+/** The Hayabusa Timeline graphic's entries in document order, with their positions (after animations). */
+export async function tlEntries(page: Page): Promise<TlEntry[]> {
+  const svg = page.locator('.pane.active [data-testid="timeline-svg"]');
+  await svg.waitFor();
+  await page.waitForTimeout(600); // the re-layout animates for 450 ms
+  return svg.evaluate((s) =>
+    [...s.querySelectorAll<SVGGElement>('g.it.entry')]
+      .filter((g) => !(g.dataset.key ?? '').startsWith('box:'))
+      .map((g) => {
+        const m = /translate\(([-\d.]+)px,\s*([-\d.]+)px\)/.exec(g.style.transform) ?? ['', '0', '0'];
+        const fills = [...g.querySelectorAll('[fill]')].map((e) => (e.getAttribute('fill') ?? '').toLowerCase()).filter((f) => f.startsWith('#'));
+        return { key: g.dataset.key ?? '', label: g.getAttribute('aria-label') ?? '', x: Number(m[1]), y: Number(m[2]), fills };
+      }),
+  );
+}
+
+/** Phase boxes of the "Boxes" layout in document order. */
+export async function tlBoxes(page: Page): Promise<{ key: string; x: number; y: number }[]> {
+  const svg = page.locator('.pane.active [data-testid="timeline-svg"]');
+  await page.waitForTimeout(600);
+  return svg.evaluate((s) =>
+    [...s.querySelectorAll<SVGGElement>('g.it')]
+      .filter((g) => (g.dataset.key ?? '').startsWith('box:'))
+      .map((g) => {
+        const m = /translate\(([-\d.]+)px,\s*([-\d.]+)px\)/.exec(g.style.transform) ?? ['', '0', '0'];
+        return { key: (g.dataset.key ?? '').slice(4), x: Number(m[1]), y: Number(m[2]) };
+      }),
+  );
+}
+
+/** Whether the antivirus web protection replaced answers (environment, not an app bug: see TEST_REPORT). */
+export async function avBlocked(page: Page): Promise<boolean> {
+  return (await page.locator('header button', { hasText: 'Antivirus blocked' }).count()) > 0;
+}

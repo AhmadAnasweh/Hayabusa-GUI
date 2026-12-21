@@ -10,10 +10,13 @@ $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 . (Join-Path $Root 'scripts\env.ps1')
 (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
 $cli = Join-Path $PSScriptRoot 'node_modules\@playwright\test\cli.js'
-$a = @($cli, 'test', '-c', (Join-Path $PSScriptRoot 'playwright.config.ts'))
+# spec filters first: --project takes several values and would swallow them
+$a = @($cli, 'test')
+# -Spec a,b arrives as one string with -File: split it
+if ($Spec) { $a += @($Spec | ForEach-Object { $_ -split ',' } | Where-Object { $_ }) }
+$a += @('-c', (Join-Path $PSScriptRoot 'playwright.config.ts'))
 if ($Project) { $a += @('--project', $Project) }
 if ($Grep) { $a += @('--grep', $Grep) }
-if ($Spec) { $a += $Spec }
 $env:HG_HEADLESS = if ($Headless) { '1' } else { '' }
 $env:HG_NO_MAIN_INSTANCE = if ($NoMainInstance) { '1' } else { '' }
 Set-Location $PSScriptRoot

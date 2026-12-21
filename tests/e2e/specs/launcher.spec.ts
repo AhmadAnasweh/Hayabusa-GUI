@@ -7,10 +7,10 @@
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
-import * as http from 'http';
 import * as net from 'net';
 import * as path from 'path';
 import { ROOT, WORK, startLauncher, instance, isRunning, sleep, LaunchOptions } from '../lib/env';
+import { req, signIn, openEvents } from '../lib/http';
 
 const BASE = path.join(WORK, 'e2e-launcher');
 const TRAY_PS1 = path.join(ROOT, 'tests', 'e2e', 'lib', 'tray.ps1');
@@ -23,58 +23,6 @@ const BROWSERS: Record<string, string> = {
 const SHARED_HOME = path.join(BASE, 'shared');
 
 // ------------------------------------------------------------------ helpers
-
-type Res = { status: number; headers: http.IncomingHttpHeaders; body: string };
-
-function req(port: number, method: string, p: string, headers: Record<string, string> = {}, body?: string): Promise<Res> {
-  return new Promise((resolve, reject) => {
-    const r = http.request({ host: '127.0.0.1', port, method, path: p, agent: false, headers: { host: `127.0.0.1:${port}`, ...headers } }, (res) => {
-      let b = '';
-      res.setEncoding('utf8');
-      res.on('data', (c) => (b += c));
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: b }));
-    });
-    r.on('error', reject);
-    r.setTimeout(15_000, () => r.destroy(new Error(`timeout: ${method} ${p}`)));
-    if (body !== undefined) r.write(body);
-    r.end();
-  });
-}
-
-/** Sign in like a browser tab: the one-time URL gives the cookie, the page gives the API token. */
-async function signIn(url: string) {
-  const u = new URL(url);
-  const port = Number(u.port);
-  const a = await req(port, 'GET', u.pathname + u.search);
-  expect(a.status, 'one-time sign-in URL redirects').toBe(303);
-  const setCookie = String((a.headers['set-cookie'] ?? [])[0] ?? '');
-  const cookie = setCookie.split(';')[0];
-  const page = await req(port, 'GET', '/', { cookie });
-  expect(page.status).toBe(200);
-  const token = /name="hg-token" content="([0-9a-f]+)"/.exec(page.body)?.[1] ?? '';
-  expect(token).toMatch(/^[0-9a-f]{64}$/);
-  return { port, cookie, setCookie, token, code: u.searchParams.get('code') ?? '', page, authPath: u.pathname + u.search };
-}
-
-/** An open live-update stream, the way every open tab holds one. */
-function openEvents(port: number, token: string): Promise<{ close: () => void; ended: Promise<void> }> {
-  return new Promise((resolve, reject) => {
-    let endedResolve: () => void = () => {};
-    const ended = new Promise<void>((r) => (endedResolve = r));
-    const r = http.request({ host: '127.0.0.1', port, method: 'GET', path: '/api/_events', agent: false, headers: { host: `127.0.0.1:${port}`, 'x-hg-token': token } }, (res) => {
-      if (res.statusCode !== 200) return reject(new Error(`events: HTTP ${res.statusCode}`));
-      res.once('data', () => resolve({ close: () => r.destroy(), ended }));
-      res.on('end', endedResolve);
-      res.on('close', endedResolve);
-      res.on('error', endedResolve);
-    });
-    r.on('error', (e) => {
-      endedResolve();
-      reject(e);
-    });
-    r.end();
-  });
-}
 
 async function control(home: string, what: 'ping' | 'open' | 'quit'): Promise<any> {
   const i = instance(path.join(home))!;
@@ -210,6 +158,7 @@ test.describe('Launcher', () => {
     expect((await req(port, 'GET', '/', { host: `evil.example:${port}` })).status).toBe(421);
     // sign in with the one-time code
     const s = await signIn(url);
+    expect(s.token).toMatch(/^[0-9a-f]{64}$/);
     expect(s.setCookie).toMatch(new RegExp(`^hg_session_${port}=[0-9a-f]{64}; HttpOnly; SameSite=Strict; Path=/$`));
     // the code works once only; a reused code without the cookie gets the locked page
     expect((await req(port, 'GET', s.authPath)).status).toBe(401);
