@@ -1,7 +1,7 @@
 <script lang="ts">
   import { call } from '../lib/api';
   import { app, drill, openDetail, toast, useTab, addFilter, go, prefs } from '../lib/state.svelte';
-  import { fmtTs, parseJsonArr, sev, fmtDur, tacticName } from '../lib/format';
+  import { fmtTs, parseJsonArr, sev, fmtDur, tacticName, jsonOr } from '../lib/format';
   import Sev from './Sev.svelte';
   import JsonTree from './JsonTree.svelte';
   import Annotate from './Annotate.svelte';
@@ -121,8 +121,8 @@
           <div class="banner err small" style="margin-top:6px">Hayabusa's output line could not be read: the output file is missing from the case's hayabusa folder.</div>
         {/if}
       {/if}
-      {#if r?.correlation && r.correlation !== 'null' && JSON.parse(r.correlation)?.note}
-        <div class="banner small" style="margin-top:6px">{JSON.parse(r.correlation).note}</div>
+      {#if r?.correlation && r.correlation !== 'null' && jsonOr<any>(r.correlation, null)?.note}
+        <div class="banner small" style="margin-top:6px">{jsonOr<any>(r.correlation, null).note}</div>
       {/if}
 
       {#if !a.is_correlation}
@@ -230,7 +230,7 @@
             <div>Condition</div><div class="mono wrap">{l.condition}</div>
             <div>Backing detections</div><div>{parseJsonArr(l.backing_alert_ids).length ? parseJsonArr(l.backing_alert_ids).length + ' Hayabusa detection(s) on the evidence events' : 'none (no Hayabusa rule at level low or above fired on these events)'}</div>
           </div>
-          <details><summary>Fields used</summary><pre class="json">{JSON.stringify(JSON.parse(l.fields), null, 2)}</pre></details>
+          <details><summary>Fields used</summary><pre class="json">{JSON.stringify(jsonOr<unknown>(l.fields, l.fields), null, 2)}</pre></details>
           <div class="row" style="margin-top:6px">
             <button class="btn small" onclick={() => drill({ label: `Evidence for: ${l.label}`, tab: 'events', uids: parseJsonArr(l.evidence).map(Number) })}>Open evidence events</button>
             {#if parseJsonArr(l.backing_alert_ids).length}

@@ -1,7 +1,7 @@
 import { untrack, getContext } from 'svelte';
 import type { Tz, Phase } from './format';
 import { DEFAULT_PHASES, setSevTheme, tzOffsetMin } from './format';
-import { call, cachedCall, cachePeek, connectEvents, invalidate, ORIGIN, net, callOnUnload, avBlocks, BLOCKED_MSG } from './api';
+import { call, cachedCall, cachePeek, connectEvents, invalidate, ORIGIN, net, session, callOnUnload, avBlocks, BLOCKED_MSG } from './api';
 import type { ServerEvent } from './api';
 
 // ======================================================================= pages
@@ -91,7 +91,7 @@ export const VIEWS: { id: View; label: string; key: string; help: string; group?
   { id: 'summary', label: 'Attack summary', key: '3', help: 'Narrative and dashboard for the selected time range' },
   { id: 'search', label: 'Search', key: '4', help: 'Kibana Discover-style search over every Hayabusa detection (KQL or Lucene), and over raw events' },
   { id: 'investigation', label: 'Hayabusa Timeline', key: '5', help: 'Build the attack timeline: alerts on the left, the timeline graphic of what you marked on the right' },
-  { id: 'timeline', label: 'Detection timeline', key: '6', help: 'Every detection per host over time: drag to select a time range, wheel to zoom' },
+  { id: 'timeline', label: 'Detection timeline', key: '6', help: 'Every detection per host over time: drag to select a time range, wheel on the axis or Ctrl+wheel to zoom' },
   { id: 'custom', label: 'Custom Sigma timeline', key: '7', help: 'Timeline of detections from your own Sigma rules, community packs and IOC lists' },
   { id: 'devices', label: 'Devices', key: '8', help: 'Every endpoint as a computer on a network map; click one for its alerts, timeline and connections' },
   { id: 'graph', label: 'Network topology', key: '9', help: 'Who connected to whom: zones, attack flow, host-centric and matrix views' },
@@ -168,6 +168,10 @@ export const app = $state({
   status: null as any,
   toast: null as { kind: 'info' | 'error' | 'ok'; text: string; action?: { label: string; run: () => void } } | null,
   onboarding: false,
+  /** this tab's sign-in is no longer valid (Hayabusa GUI was restarted) */
+  sessionEnded: false,
+  /** when the connection to the server was lost (ms), 0 while connected */
+  offlineSince: 0,
   shortcuts: false,
   settings: false,
   dataVersion: 0,
@@ -693,7 +697,11 @@ function onEvent(e: ServerEvent) {
 
 /** Start: load state, connect the event stream, reopen the last case. */
 export async function startApp() {
-  net.listeners.add((v) => (app.online = v));
+  net.listeners.add((v) => {
+    app.online = v;
+    app.offlineSince = v ? 0 : app.offlineSince || Date.now();
+  });
+  session.listeners.add(() => (app.sessionEnded = true));
   avBlocks.listeners.add(() => {
     app.avBlocked = avBlocks.count;
     if (avBlocks.count === 1) toast(BLOCKED_MSG.replace(/^blocked: /, ''), 'error');
@@ -710,6 +718,16 @@ export async function startApp() {
   });
   watch('global', prefs);
   watch('case', shared);
+  // the tab closes (or reloads) within the 200 ms sync delay: send what is pending, or the last change is lost
+  window.addEventListener('pagehide', () => {
+    for (const scope of ['global', 'case'] as Scope[]) {
+      clearTimeout(timers[scope]);
+      const patch = pending[scope];
+      pending[scope] = {};
+      if (!Object.keys(patch).length || (scope === 'case' && !app.status?.case)) continue;
+      callOnUnload('ui.set', { scope, patch });
+    }
+  });
   try {
     await loadUi();
   } catch {

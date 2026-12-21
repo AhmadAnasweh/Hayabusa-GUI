@@ -62,6 +62,8 @@ export function parseTs(s: string, tz: Tz): number | null {
   if (!m) return null;
   const [, y, mo, d, h, mi, se, frac] = m;
   const ms = frac ? Number(frac.padEnd(3, '0').slice(0, 3)) : 0;
+  // Date rolls impossible values over (month 13, day 45, 99:99): refuse them instead of guessing another time
+  if (+mo < 1 || +mo > 12 || +d < 1 || +d > new Date(Date.UTC(+y, +mo, 0)).getUTCDate() || +h > 23 || +mi > 59 || +(se ?? 0) > 59) return null;
   const t = tz === 'utc'
     ? Date.UTC(+y, +mo - 1, +d, +h, +mi, +(se ?? 0), ms)
     : new Date(+y, +mo - 1, +d, +h, +mi, +(se ?? 0), ms).getTime();
@@ -77,6 +79,15 @@ export function fmtDur(us: number): string {
   return `${(us / 8.64e10).toFixed(1)} days`;
 }
 
+/** JSON text from the backend that may also be plain text (older or imported records): the value, or `fallback`. */
+export function jsonOr<T>(s: unknown, fallback: T): T {
+  if (typeof s !== 'string') return (s ?? fallback) as T;
+  try {
+    return JSON.parse(s) as T;
+  } catch {
+    return fallback;
+  }
+}
 export function fmtNum(n: number | null | undefined): string {
   return (n ?? 0).toLocaleString('en-US');
 }

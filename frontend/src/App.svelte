@@ -28,6 +28,9 @@
   const marked = $derived(Object.values(inv.marks).filter((m) => m.phase || m.verdict).length);
   const onTimeline = $derived(Object.values(inv.marks).filter((m) => m.on_timeline > 0).length + inv.manual.length);
   let quitting = $state(false);
+  // a clock for "offline for more than a few seconds"
+  let now = $state(Date.now());
+  const offlineLong = $derived(!app.online && !app.sessionEnded && !quitting && app.offlineSince > 0 && now - app.offlineSince > 6000);
 
   onMount(() => {
     startApp();
@@ -36,6 +39,7 @@
     let n = 0;
     const t = setInterval(() => {
       n++;
+      now = Date.now();
       if (app.status?.progress?.running || app.status?.intel?.running || app.indexing || n % 3 === 0) refreshStatus();
     }, 1000);
     return () => clearInterval(t);
@@ -215,8 +219,26 @@
     {#if app.toast.action}<button class="btn small" onclick={() => { app.toast?.action?.run(); app.toast = null; }}>{app.toast.action.label}</button>{/if}
   </div>
 {/if}
-{#if app.onboarding}
+{#if app.onboarding && !app.sessionEnded}
   <Onboarding />
+{/if}
+{#if app.sessionEnded && !quitting}
+  <div class="modal-bg gone" role="presentation">
+    <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="gone-h" data-testid="session-ended">
+      <h2 id="gone-h">This tab is no longer signed in</h2>
+      <p>Hayabusa GUI was restarted (or quit and started again). Each start signs in only the tabs it opens itself, so that other programs and web sites cannot reach your case data. Nothing was lost: your marks, timeline and view settings are saved.</p>
+      <p><b>To continue:</b> start Hayabusa GUI again (double-click <span class="mono">Hayabusa-GUI.exe</span>) or click its icon in the notification area. It opens a new signed-in tab. You can close this one.</p>
+    </div>
+  </div>
+{:else if offlineLong}
+  <div class="modal-bg gone" role="presentation">
+    <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="off-h" data-testid="server-offline">
+      <h2 id="off-h">Hayabusa GUI is not running</h2>
+      <p>This tab lost its connection to Hayabusa GUI on this computer ({Math.round((now - app.offlineSince) / 1000)} s ago). It keeps trying and continues by itself when Hayabusa GUI is back.</p>
+      <p>If you quit it or it was closed: start Hayabusa GUI again. It opens a new signed-in tab, and this one can be closed.</p>
+      <p class="mut small">● reconnecting…</p>
+    </div>
+  </div>
 {/if}
 {#if app.shortcuts}
   <div class="modal-bg" role="presentation" onclick={() => (app.shortcuts = false)}>
@@ -229,6 +251,7 @@
         <tr><td><span class="kbd">T</span></td><td>Toggle dark / light theme</td></tr>
         <tr><td><span class="kbd">U</span></td><td>Toggle UTC / local time</td></tr>
         <tr><td>Drag on a timeline or histogram</td><td>Select a time range (applies to every page)</td></tr>
+        <tr><td>Wheel on the Detection timeline</td><td>Scroll the hosts; on the time axis or with <span class="kbd">Ctrl</span>: zoom</td></tr>
         <tr><td>Right click a detection</td><td>Mark phase / verdict, add to timeline, note, pivot</td></tr>
         <tr><td><span class="kbd">Shift</span> + click</td><td>Select a range of rows; <span class="kbd">Ctrl</span> + click: add to the selection</td></tr>
         <tr><td><span class="kbd">Esc</span></td><td>Close the menu, dialog or detail panel; then clear the selection</td></tr>

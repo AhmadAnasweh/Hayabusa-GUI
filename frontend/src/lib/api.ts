@@ -77,6 +77,16 @@ export function cachedCall<T = any>(key: string, method: string, params: unknown
 
 /** Connection state of this window to the server (shown in the header). */
 export const net = { online: true, listeners: new Set<(online: boolean) => void>() };
+/**
+ * The server no longer accepts this tab's token: Hayabusa GUI was restarted (every start has a new token). A tab
+ * never signs itself in again (that is the security model); the app shows how to get a new signed-in tab.
+ */
+export const session = { ended: false, listeners: new Set<() => void>() };
+function sessionEnded() {
+  if (session.ended) return;
+  session.ended = true;
+  for (const l of session.listeners) l();
+}
 function setOnline(v: boolean) {
   if (net.online === v) return;
   net.online = v;
@@ -117,6 +127,7 @@ async function transport<T>(method: string, params: unknown, keepalive = false):
     throw new ApiError(BLOCKED_MSG, 'blocked');
   }
   const j = await r.json().catch(() => ({ error: r.statusText }));
+  if (r.status === 401) sessionEnded();
   if (!r.ok) throw new ApiError(j.error ?? r.statusText, j.code);
   return j as T;
 }
@@ -163,6 +174,12 @@ export function connectEvents(onEvent: (e: ServerEvent) => void, onReconnect: ()
       ctrl = new AbortController();
       try {
         const r = await fetch('/api/_events', { headers: { 'x-hg-token': TOKEN }, signal: ctrl.signal, cache: 'no-store' });
+        if (r.status === 401) {
+          // restarted: this tab's token is no longer valid, reconnecting cannot help
+          setOnline(true);
+          sessionEnded();
+          return;
+        }
         if (!r.ok || !r.body) throw new Error(String(r.status));
         setOnline(true);
         if (connectedOnce) onReconnect();

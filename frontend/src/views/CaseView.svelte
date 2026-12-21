@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { call } from '../lib/api';
   import { app, refreshStatus, toast, load as loadData, prefs } from '../lib/state.svelte';
-  import { fmtTs, fmtNum, fmtBytes, fmtDur, fmtEta } from '../lib/format';
+  import { fmtTs, fmtNum, fmtBytes, fmtDur, fmtEta, jsonOr } from '../lib/format';
   import PathPicker from '../components/PathPicker.svelte';
   import RulesPrompt from '../components/RulesPrompt.svelte';
 
@@ -377,8 +377,11 @@
           </div>
         </div>
       </details>
+      {#if st?.hayabusa_error}
+        <div class="banner err" style="margin-top:10px" role="alert">Hayabusa is not available: {st.hayabusa_error}. No analysis can start until it is; Search, marking, the Hayabusa Timeline and exports of this case still work.</div>
+      {/if}
       <div class="row" style="margin-top:10px">
-        <button class="btn primary" disabled={!inputs.length || prog?.running || !st.hayabusa} onclick={start} title="Hash the inputs, run Hayabusa and build the index">Start analysis</button>
+        <button class="btn primary" disabled={!inputs.length || prog?.running || !st.hayabusa} onclick={start} title={st.hayabusa ? 'Hash the inputs, run Hayabusa and build the index' : 'Hayabusa is not available (see the message above)'}>Start analysis</button>
       </div>
     </div>
 
@@ -462,7 +465,7 @@
         </div>
         <details style="margin-top:6px"><summary>Hayabusa runs ({overview.runs.length})</summary>
           <table class="grid small"><tbody><tr><th>#</th><th>Exit</th><th>Rows</th><th>Rule parse errors</th><th>Arguments</th></tr>
-            {#each overview.runs as r}<tr><td>{r.id}</td><td>{r.exit_code}</td><td>{fmtNum(r.rows)}</td><td class:bad={r.rule_parse_errors > 0}>{r.rule_parse_errors}</td><td class="mono small wrap">{JSON.parse(r.args).join(' ')}</td></tr>{/each}
+            {#each overview.runs as r}<tr><td>{r.id}</td><td>{r.exit_code}</td><td>{fmtNum(r.rows)}</td><td class:bad={r.rule_parse_errors > 0}>{r.rule_parse_errors}</td><td class="mono small wrap">{(() => { const a = jsonOr<unknown>(r.args, null); return Array.isArray(a) ? a.join(' ') : String(r.args ?? ''); })()}</td></tr>{/each}
           </tbody></table></details>
         <details><summary>Input files ({overview.files.length}) with SHA-256</summary>
           <div class="scroll" style="max-height:300px"><table class="grid small"><tbody><tr><th>File</th><th>Host</th><th>Records</th><th>Parse errors</th><th>SHA-256</th></tr>
