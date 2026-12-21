@@ -597,10 +597,51 @@ impl log::Log for FileLogger {
         }
         if let Some(f) = self.file.lock().as_mut() {
             use std::io::Write;
-            let _ = writeln!(f, "{} {:<5} {}", chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ"), r.level(), r.args());
+            let _ = writeln!(f, "{} {:<5} {}", chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ"), r.level(), redact_paths(&r.args().to_string()));
         }
     }
     fn flush(&self) {}
+}
+
+/// Folder and file names can name a client (case folders, evidence): a warning that quotes a path (`D:\cases\X\...`,
+/// `\\server\share\...`) is logged with `<path>` in its place.
+pub fn redact_paths(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < b.len() {
+        let drive = i + 2 < b.len() && b[i].is_ascii_alphabetic() && b[i + 1] == b':' && (b[i + 2] == b'\\' || b[i + 2] == b'/') && (i == 0 || !b[i - 1].is_ascii_alphanumeric());
+        let unc = i + 1 < b.len() && b[i] == b'\\' && b[i + 1] == b'\\';
+        if drive || unc {
+            out.push_str("<path>");
+            // a path may contain spaces: it ends at a quote, a line break, ", ", ": ", " (" or " failed"
+            while i < b.len() {
+                let rest = &s[i..];
+                if matches!(b[i], b'"' | b'\'' | b'\n' | b'\t') || rest.starts_with(", ") || rest.starts_with(": ") || rest.starts_with(" (") || rest.starts_with(" failed") {
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn paths_are_redacted() {
+        assert_eq!(super::redact_paths(r"journal compaction of D:\cases\Acme Corp.case\case.sqlite failed: busy"), "journal compaction of <path> failed: busy");
+        assert_eq!(super::redact_paths(r"detections index: open D:\x y\discover\b1: Access is denied"), "detections index: open <path>: Access is denied");
+        assert_eq!(super::redact_paths(r#"open "C:\x\y.evtx": denied"#), "open \"<path>\": denied");
+        assert_eq!(super::redact_paths(r"\\srv\share\a b.txt: gone"), "<path>: gone");
+        assert_eq!(super::redact_paths("api discover.search ok 12 ms"), "api discover.search ok 12 ms");
+        assert_eq!(super::redact_paths("ratio 3:4 kept"), "ratio 3:4 kept");
+    }
 }
 pub fn init_logging(dir: &std::path::Path) {
     let _ = std::fs::create_dir_all(dir);

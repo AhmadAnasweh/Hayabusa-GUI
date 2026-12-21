@@ -291,7 +291,10 @@ fn parse_json(bytes: &[u8], rep: &mut FileReport, out: &mut Vec<Rec>) {
             Err(e) => bad.push((line_no, format!("not valid JSON: {e}"))),
         }
     }
-    if ok_lines > 0 && (bad.is_empty() || ok_lines >= bad.len() as u64) {
+    // a line that is a whole object means JSON Lines (pretty-printed JSON never has one: its lines are fragments, and
+    // a JSON array starts with '['), however many other lines are broken: they are skipped and reported one by one
+    let array = body.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[');
+    if ok_lines > 0 && !array {
         rep.format = "jsonl".into();
         out.extend(tmp);
         rep.skipped += bad.len() as u64;
@@ -702,5 +705,10 @@ not a time,Broken row,high,DC01,Sec,1,11,-,-,-\r\n\
         let raw = String::from_utf8_lossy(&bytes[recs[1].off as usize..(recs[1].off + recs[1].len) as usize]).to_string();
         assert!(raw.starts_with('{') && raw.ends_with('}'));
         assert!(parse_file(&tmp("x.csv", b"a,b,c\n1,2,3\n")).is_err());
+        // more broken lines than good ones: still JSON Lines, every good line kept, each broken one reported
+        let body = format!("{l1}\n{{\"Timestamp\": \"x\", \n[1,2,3]\n{{\"Level\":\"high\"}}\nnot json\n{l2}\n{{\"Trunc");
+        let (recs, rep, _) = parse_file(&tmp("m.jsonl", body.as_bytes())).unwrap();
+        assert_eq!((rep.format.as_str(), recs.len(), rep.skipped), ("jsonl", 2, 5), "{:?}", rep.errors);
+        assert_eq!(rep.errors.len(), 5);
     }
 }

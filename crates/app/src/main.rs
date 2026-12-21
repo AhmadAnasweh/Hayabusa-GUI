@@ -280,7 +280,9 @@ fn run() -> Result<()> {
     let lock = Arc::new(parking_lot::Mutex::new(Some(lock)));
 
     let dist = match std::env::var("SOC_HAYABUSA_DIR") {
-        Ok(d) => Ok(PathBuf::from(d)),
+        // a Hayabusa folder given from outside is checked like the embedded one: a missing or empty folder must show
+        // "Hayabusa unavailable" now, not fail later in the middle of an analysis
+        Ok(d) => soc_core::hayabusa::HayabusaDist::open(Path::new(&d)).map(|_| PathBuf::from(&d)).with_context(|| format!("SOC_HAYABUSA_DIR {d}")),
         Err(_) => ensure_hayabusa(&data),
     };
     let st = Arc::new(match dist {

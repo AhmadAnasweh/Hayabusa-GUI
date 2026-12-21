@@ -1626,7 +1626,8 @@ impl DiscoverIndex {
 
     /// Autocomplete: values of a field that start with (then contain) `prefix`, most frequent first.
     pub fn values(&self, field: &str, prefix: &str, limit: usize, marks: &Marks, phases: &[String]) -> Result<Value> {
-        let limit = limit.clamp(1, 100);
+        // autocomplete asks for a dozen; filter dropdowns (computers, rules, tactics) need every value
+        let limit = limit.clamp(1, 5000);
         let p = prefix.to_lowercase();
         let t = match self.resolve(field) {
             Ok(t) => t,
