@@ -40,9 +40,9 @@
   async function loadOptions() {
     try {
       const [h, t, r] = await Promise.all([
-        discover('discover.values', { field: 'Host', prefix: '', limit: 100 }),
-        discover('discover.values', { field: 'MitreTactics', prefix: '', limit: 100 }),
-        discover('discover.values', { field: 'RuleTitle', prefix: '', limit: 100 }),
+        discover('discover.values', { field: 'Host', prefix: '', limit: 5000 }),
+        discover('discover.values', { field: 'MitreTactics', prefix: '', limit: 5000 }),
+        discover('discover.values', { field: 'RuleTitle', prefix: '', limit: 5000 }),
       ]);
       hosts = h.values.map((v: any) => v.value);
       tactics = t.values.map((v: any) => v.value);

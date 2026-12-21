@@ -37,6 +37,8 @@
   let scroller: HTMLDivElement | undefined = $state();
   let scrollTop = $state(0);
   let viewH = $state(600);
+  /** visible width of the table: an expanded row's details stay inside it however long a value is */
+  let viewW = $state(1000);
   let expanded = $state<Record<number, number>>({}); // row index -> measured height of its detail
   let cursor = $state(-1);
   let lastClick = -1;
@@ -80,9 +82,13 @@
   $effect(() => {
     const el = scroller;
     if (!el) return;
-    const ro = new ResizeObserver(() => (viewH = el.clientHeight));
+    const ro = new ResizeObserver(() => {
+      viewH = el.clientHeight;
+      viewW = el.clientWidth;
+    });
     ro.observe(el);
     viewH = el.clientHeight;
+    viewW = el.clientWidth;
     return () => ro.disconnect();
   });
 
@@ -276,7 +282,7 @@
           {/if}
         </div>
         {#if r && expanded[i] !== undefined}
-          <div use:measure={i}>
+          <div use:measure={i} class="docw" style="width:{viewW}px">
             <DocView row={r} {columns} {hl} ontoggle={(f) => oncolumns(columns.includes(f) ? columns.filter((x) => x !== f) : [...columns, f])} {onfilter} {onexists} {onsurrounding} ondetail={(id) => openDetail({ type: 'alert', id })} />
           </div>
         {/if}
@@ -323,5 +329,8 @@
   .sev { display: inline-block; min-width: 58px; text-align: center; padding: 0 5px; border-radius: 3px; font-size: 11px; font-weight: 600; line-height: 18px; }
   .pb { font-size: 10px; font-weight: 700; border-radius: 3px; padding: 1px 5px; margin-right: 5px; }
   .loading { color: var(--mut); font-style: italic; }
+  /* the details of an expanded row: as wide as the visible table, pinned while the columns scroll sideways, and
+     never widened by a long value (a 20,000-character command line wraps instead of making the table 1,000,000 px wide) */
+  .docw { position: sticky; left: 0; contain: inline-size; box-sizing: border-box; }
   mark { background: color-mix(in srgb, var(--amber-bg) 55%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
 </style>

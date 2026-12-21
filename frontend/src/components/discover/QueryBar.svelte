@@ -92,8 +92,13 @@
       const p = c.prefix.toLowerCase();
       const popular = (f: Field) => prefs.popular[f.name] ?? 0;
       const fs = fields.filter((f) => f.name.toLowerCase().includes(p)).sort((a, b) => Number(!a.name.toLowerCase().startsWith(p)) - Number(!b.name.toLowerCase().startsWith(p)) || popular(b) - popular(a) || Number(a.source !== 'hayabusa') - Number(b.source !== 'hayabusa') || a.name.localeCompare(b.name));
+      // after a complete term the word may be an operator: those first
+      if (c.afterTerm && p) {
+        const kql = shared.search.lang === 'kql';
+        for (const o of ['and', 'or', 'not']) if (o.startsWith(p)) list.push({ label: kql ? o : o.toUpperCase(), insert: `${kql ? o : o.toUpperCase()} `, kind: 'op', detail: o === 'and' ? 'both must match' : o === 'or' ? 'either matches' : 'exclude what follows' });
+      }
       for (const f of fs.slice(0, 12)) list.push({ label: f.name, insert: `${f.name}:`, kind: TYPE_ICON[f.type] ?? 't', detail: f.source === 'event' ? 'event field' : f.source === 'mark' ? 'your marks' : 'Hayabusa' });
-      if (p && 'not'.startsWith(p) && shared.search.lang === 'kql') list.push({ label: 'not', insert: 'not ', kind: 'op', detail: 'exclude' });
+      if (!c.afterTerm && p && 'not'.startsWith(p) && shared.search.lang === 'kql') list.push({ label: 'not', insert: 'not ', kind: 'op', detail: 'exclude' });
     } else if (c.kind === 'op') {
       const ops = shared.search.lang === 'kql' ? ['and', 'or', 'not'] : ['AND', 'OR', 'NOT'];
       for (const o of ops) list.push({ label: o, insert: `${o} `, kind: 'op', detail: o.toLowerCase() === 'and' ? 'both must match' : o.toLowerCase() === 'or' ? 'either matches' : 'exclude what follows' });

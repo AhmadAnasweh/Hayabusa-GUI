@@ -1,8 +1,10 @@
 <script lang="ts">
   // Detection timeline: every detection per host (or user) over time on a canvas.
-  //  * drag across the chart selects a time range (the global one: every page follows it); drag the selection's
-  //    edges to resize it, drag inside it to move it; the view zooms to the selection so all of it is on screen;
-  //  * Shift + drag (or the middle button) pans, the wheel zooms, + / - / arrow keys too;
+  //  * drag across the lanes selects a time range (the global one: every page follows it), also inside the current
+  //    selection (narrowing down step by step); drag the selection's edges to resize it, drag it by its band in the
+  //    axis strip to move it; the view zooms to the selection so all of it is on screen;
+  //  * Shift + drag (or the middle button) pans; the wheel scrolls the lanes, and zooms over the time axis, with Ctrl
+  //    (touchpad pinch) or when every lane fits; + / - / arrow keys zoom and pan too;
   //  * hover shows a crosshair with the time under the cursor and the detections under it;
   //  * every lane is reachable (the lane area scrolls; the axis stays on top); all levels are shown by default.
   // Pointer events are captured: a drag that leaves the chart still ends where the mouse is released.
@@ -315,7 +317,11 @@
       g.fillText(label, lx + 5, top + 11);
     }
     // test hook: marker positions for the GUI test (read-only)
-    (window as any).__socTimeline = { hits: hits.map((h) => ({ x: h.x, y: h.y, kind: h.kind, id: h.ref.id ?? h.ref.uid })), lanes: [...lanes], mode: data.mode, lo, hi, scrollY, plotLeft: LEFT, plotW, total: data.total };
+    (window as any).__socTimeline = {
+      hits: hits.map((h) => ({ x: h.x, y: h.y, kind: h.kind, id: h.ref.id ?? h.ref.uid, ts: h.ref.ts, lane: h.ref.lane, n: h.ref.n, t0: h.ref.t0, t1: h.ref.t1 })),
+      lanes: [...lanes], mode: data.mode, lo, hi, dataLo, dataHi, scrollY, viewH, plotLeft: LEFT, plotW, axisH: AXIS + DENS, laneH: LANE,
+      total: data.total, hover: hoverPx, sel: sel ? { a: sel.a, b: sel.b } : null,
+    };
   }
 
   // ---------- pointer
@@ -325,7 +331,10 @@
     const r = canvas!.getBoundingClientRect();
     return { px: e.clientX - r.left, py: e.clientY - r.top };
   };
+  /** in the axis + density strip at the top of the visible area (it covers lanes scrolled under it) */
+  const inStrip = (py: number) => py - scrollY < AXIS + DENS;
   function hitAt(px: number, py: number): Hit | null {
+    if (inStrip(py)) return null;
     let best: Hit | null = null;
     let bd = Infinity;
     for (const h of hits) {
@@ -337,13 +346,15 @@
   function down(e: PointerEvent) {
     if (!canvas || (e.button !== 0 && e.button !== 1)) return;
     canvas.setPointerCapture(e.pointerId);
+    // keyboard focus for Escape (cancel the drag) and the zoom / pan keys; pointerdown's preventDefault stops the default
+    canvas.focus({ preventScroll: true });
     const { px, py } = pt(e);
     const s = sel;
     let mode: DS['mode'] = 'new';
     if (e.shiftKey || e.button === 1) mode = 'pan';
     else if (s && Math.abs(px - s.a) <= 7) mode = 'a';
     else if (s && Math.abs(px - s.b) <= 7) mode = 'b';
-    else if (s && px > s.a && px < s.b && !hitAt(px, py)) mode = 'move';
+    else if (s && px > s.a && px < s.b && inStrip(py)) mode = 'move';
     dragState = { mode, x0: px, y0: py, lo0: lo, hi0: hi, a0: s?.a ?? px, b0: s?.b ?? px, moved: false };
     tip = null;
     e.preventDefault();
@@ -373,7 +384,7 @@
     hoverPx = px >= LEFT && px <= LEFT + plotW ? px : null;
     const s = sel;
     const h = hitAt(px, py);
-    canvas.style.cursor = h ? 'pointer' : s && (Math.abs(px - s.a) <= 7 || Math.abs(px - s.b) <= 7) ? 'ew-resize' : s && px > s.a && px < s.b ? 'grab' : px > LEFT ? 'crosshair' : 'default';
+    canvas.style.cursor = h ? 'pointer' : s && (Math.abs(px - s.a) <= 7 || Math.abs(px - s.b) <= 7) ? 'ew-resize' : s && px > s.a && px < s.b && inStrip(py) ? 'grab' : px > LEFT ? 'crosshair' : 'default';
     if (!h) {
       tip = null;
       return;
@@ -458,8 +469,11 @@
     scheduleRefetch();
   }
   function wheel(e: WheelEvent) {
+    const { px, py } = pt(e);
+    const scrolls = !!wrap && wrap.scrollHeight > wrap.clientHeight + 1;
+    // over the lanes the wheel scrolls them (every host stays reachable); the browser does that itself
+    if (scrolls && !e.ctrlKey && !e.metaKey && !inStrip(py)) return;
     e.preventDefault();
-    const { px } = pt(e);
     zoomAt(Math.max(px, LEFT), e.deltaY < 0 ? 0.8 : 1.25);
   }
   function keys(e: KeyboardEvent) {
@@ -526,7 +540,7 @@
     <button class="btn small" onclick={applyTyped}>Apply</button>
     <span class="mut">({prefs.tz === 'utc' ? 'UTC' : 'local time'})</span>
     <div class="spacer"></div>
-    <span class="mut">Drag: select a range · drag its edges: resize · drag inside: move · Shift+drag: pan · wheel: zoom</span>
+    <span class="mut">Drag: select a range · drag its edges: resize · drag its top band: move · Shift+drag: pan · wheel: scroll hosts · wheel on the axis or Ctrl+wheel: zoom</span>
   </div>
   {#if note}<div class="small" style="color:var(--fg2)">{note}</div>{/if}
   <div class="mut small status" data-testid="tl-status">

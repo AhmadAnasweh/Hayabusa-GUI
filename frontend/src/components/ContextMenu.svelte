@@ -64,10 +64,11 @@
       const it = items?.[idx];
       if (it?.children) { openSub(level, idx, it.children, b, true); e.preventDefault(); }
     } else if (e.key === 'ArrowLeft' && level > 0) {
+      // close this submenu and go back to the item that opened it
+      const parentIdx = subs[level - 1]?.parent;
       subs = subs.slice(0, level - 1);
       const parentBox = level - 1 === 0 ? el : subEls[level - 2];
-      parentBox?.querySelector<HTMLButtonElement>(`button[data-idx="${subs.length ? '' : ''}"]`);
-      (parentBox?.querySelectorAll<HTMLButtonElement>(':scope > button')[0])?.focus();
+      parentBox?.querySelector<HTMLButtonElement>(`:scope > button[data-idx="${parentIdx}"]`)?.focus();
       e.preventDefault();
     } else if (e.key === 'Escape') { close(); e.preventDefault(); e.stopPropagation(); }
   }

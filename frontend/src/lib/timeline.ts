@@ -308,7 +308,9 @@ function vertical(es: Entry[], o: Opts, p: Palette, phases: Phase[], W: number, 
         y += 24;
       }
       if (dk !== prevDay) {
-        items.push({ key: `day:${dk}`, x: 0, y, w: W, h: 26, shapes: [
+        // keyed by the entry that opens the day block: a pinned entry out of time order makes the same day appear twice
+        // (19 Sep, 27 Aug pinned, 19 Sep), and two items with one key stopped the graphic from updating at all
+        items.push({ key: `day:${dk}:${e.key}`, x: 0, y, w: W, h: 26, shapes: [
           { t: 'text', x: PAD + TIMEW, y: 17, text: fmtDate(e.ts, o.tz), size: 12, weight: 700, fill: p.fg, anchor: 'end' },
           { t: 'rect', x: lineX - 5, y: 9, w: 10, h: 3, fill: p.line },
         ] });

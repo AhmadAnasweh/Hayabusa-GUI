@@ -149,7 +149,7 @@ export function lex(q: string, lang: 'kql' | 'lucene'): Tok[] {
 }
 
 /** What to suggest at the cursor: a field name, or a value of a field (with the prefix typed so far). */
-export function completionContext(q: string, cursor: number, lang: 'kql' | 'lucene'): { kind: 'field' | 'value' | 'op' | 'none'; prefix: string; field?: string; from: number; to: number } {
+export function completionContext(q: string, cursor: number, lang: 'kql' | 'lucene'): { kind: 'field' | 'value' | 'op' | 'none'; prefix: string; field?: string; from: number; to: number; afterTerm?: boolean } {
   const toks = lex(q.slice(0, cursor), lang);
   const last = toks[toks.length - 1];
   if (!last) return { kind: 'field', prefix: '', from: cursor, to: cursor };
@@ -176,7 +176,13 @@ export function completionContext(q: string, cursor: number, lang: 'kql' | 'luce
       return { kind: 'value', prefix: last.text.replace(/^"/, '').replace(/"$/, ''), field: f?.text, from: last.start, to: cursor };
     }
   }
-  if (last.kind === 'word' || last.kind === 'field' || last.kind === 'op') return { kind: 'field', prefix: last.text, from: last.start, to: cursor };
+  if (last.kind === 'word' || last.kind === 'field' || last.kind === 'op') {
+    // "Level:crit a|": the start of an operator as well as of a field name
+    const j = prevNonWs(toks.length - 2);
+    const p = toks[j];
+    const afterTerm = j < toks.length - 2 && !!p && (p.kind === 'val' || p.kind === 'str' || p.kind === 'word' || p.kind === 'wild' || (p.kind === 'paren' && p.text === ')'));
+    return { kind: 'field', prefix: last.text, from: last.start, to: cursor, afterTerm };
+  }
   return { kind: 'none', prefix: '', from: cursor, to: cursor };
 }
 

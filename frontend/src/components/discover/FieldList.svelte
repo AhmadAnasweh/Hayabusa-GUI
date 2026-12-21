@@ -2,6 +2,7 @@
   // Field list of the Search page: every field with its type, grouped as Selected (the table's columns), Popular
   // (what you use most) and Available. Click a field for its top 5 values in the current result (with + / - to
   // filter for or against a value), add it as a column, or filter on "has a value".
+  import { untrack } from 'svelte';
   import { prefs, shared, discover, bumpPopular } from '../../lib/state.svelte';
   import type { Pill } from '../../lib/state.svelte';
   import { TYPE_ICON, CORE_ORDER } from '../../lib/discover';
@@ -52,14 +53,16 @@
     }
     if (my === seq) loading = false;
   }
-  // the result changed: the open field's values are for another result
+  // the result changed: the open field's values are for another result. Only `request` is a dependency: reading `open`
+  // here as well made every click on a field re-run this effect, which reopened the field, ... (an endless loop)
   $effect(() => {
     void JSON.stringify(request);
-    if (open) {
+    untrack(() => {
+      if (!open) return;
       const f = fields.find((x) => x.name === open);
       open = null;
       if (f) details(f);
-    }
+    });
   });
   function filter(field: string, value: string, negate: boolean) {
     const p: Pill = { field, op: 'is', value, negate };
