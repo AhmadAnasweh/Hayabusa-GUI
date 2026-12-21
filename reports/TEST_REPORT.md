@@ -1,6 +1,6 @@
-# Hayabusa GUI 2.0 — test report
+# Hayabusa GUI 2.0 — test report (release 2.0.1)
 
-Hayabusa GUI 2.0.0 (desktop app → local web app) · Hayabusa 4.4.0 (exe SHA-256 `b73e41ca…bf403`) · rules
+Hayabusa GUI 2.0.1 (desktop app → local web app; 2.0.0 + two fixes found while preparing the release) · Hayabusa 4.4.0 (exe SHA-256 `b73e41ca…bf403`) · rules
 `58f8f145…` · test machine: Windows 10 Pro 22H2 x64, 12 logical CPUs, the project on a SATA hard disk (HGST
 HTS721010A9E630), Google Chrome and Microsoft Edge (current stable), Playwright 1.65.1, headed, real mouse and keyboard.
 Re-run everything: `powershell -ExecutionPolicy Bypass -File tests\e2e\run.ps1` (UI, both browsers) and
@@ -8,7 +8,7 @@ Re-run everything: `powershell -ExecutionPolicy Bypass -File tests\e2e\run.ps1` 
 
 ## Result
 
-**Final full run on the release build (commit `6540bcc`), zero failures:**
+**Final full run on the 2.0.1 release build (commit `a345906`), zero failures:**
 
 | Run | Passed | Failed | Skipped (by design) |
 |---|---|---|---|
@@ -19,7 +19,7 @@ Re-run everything: `powershell -ExecutionPolicy Bypass -File tests\e2e\run.ps1` 
 | Data correctness on the analyst's two real collections (private) | **2** | 0 | – |
 | Performance (569k synthetic + 649k real) | **8** | 0 | – |
 
-* **39 bugs** found by these tests and fixed (§7), each re-tested with its related specs; the loop ended with the full
+* **41 bugs** found by these tests and reviews and fixed (§7), each re-tested with its related specs; the loop ended with the full
   clean run above. Several were serious: Quit never ending the process with a tab open, Copy image blocked by a stale
   policy, the Detection timeline's wheel and inner drags, an endless effect loop on every field click, imported cases
   crashing the Cases page, the Hayabusa Timeline freezing on an out-of-order pin, and two importer bugs that lost or
@@ -209,6 +209,8 @@ Every bug was fixed, re-tested and its related tests re-run (regression). Root c
 | 37 | **A CSV record with a column missing in the middle was imported with shifted values** (MitreTactics holding the technique IDs, MitreTags the rule file) | short records were kept on the assumption that only trailing columns were missing | a record whose column count differs from the header is skipped and reported with its line (unit test) | `scenarios.spec` (no phase suggestion for an imported row) |
 | 38 | The UI shell needed 3.3 s on a cold first visit (569k case) and showed nothing until then | nothing in `index.html` before the 1.1 MB bundle had loaded and run | a static boot screen paints at once; the graph library (~450 KB) loads with the first graph: bundle 1,138 → 578 KB, shell 1.7 s | `performance.spec` |
 | 39 | **Dragging the Detection-timeline brush stuttered** on many hosts (213 ms frames, 952 lanes) | every frame looked up each marker's lane with `lanes.indexOf` (952 lanes × ~100,000 squares), sorted all squares again, drew the lanes scrolled out of view and built the test hook's marker list | lane indexes / levels and sorted markers computed once per data change, only lanes in view drawn, marker list only in test mode: p95 213 → 14 ms | `performance.spec` (measured, fixed, measured again) |
+| 40 | A red "no_case: open or create a case first" toast appeared right after **Close case** | a page still mounted asked for data once more and showed the backend's code as an error | `toast()` ignores the no-case error (the Cases page is already shown); scenario 5 asserts no error toast | screenshot review for the website (fixed in 2.0.1) |
+| 41 | Pressing Escape and then Enter quickly in the query bar could insert a suggested value instead of searching | the value lookup for autocomplete answered after Escape and reopened the list | completion requests are numbered; Escape, Enter and new typing make older answers stale | `search.spec` (a search request that never came, once in the final runs; fixed in 2.0.1) |
 
 
 ## 8. Environment findings (not app bugs)
