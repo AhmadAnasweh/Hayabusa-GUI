@@ -10,19 +10,28 @@ a different style and always labelled **analyst-view link**.
 ## Components
 
 ```
-            ┌───────────────────────── Hayabusa GUI (Tauri 2, WebView2) ──────────────────────────┐
-            │  frontend (Svelte 5, TypeScript)  ──invoke("api", method, params)──▶  soc-core │
-            └──────────────────────────────────────────────────────────────────────────────┘
-            ┌──────────── soc-server.exe (axum, 127.0.0.1 only) ────────────┐
- browser ──▶│  same frontend build  ──POST /api/<method>──▶  soc-core        │  (Playwright tests, headless CLI)
-            └────────────────────────────────────────────────────────────────┘
+ Hayabusa-GUI.exe (launcher: single instance, notification-area icon, embedded web UI + Hayabusa bundle)
+   └─ soc_server (axum, 127.0.0.1 only, session token)                      default browser (Chrome, Edge, …)
+        ├─ GET  /auth?code=…   one-time sign-in → HttpOnly cookie ◀──────── opened by the launcher / tray icon
+        ├─ GET  / , /assets/*  the Svelte 5 web UI (embedded, no CDN)  ──▶  frontend (Svelte 5, TypeScript)
+        ├─ POST /api/<method>  X-HG-Token header  ──▶  soc-core dispatcher ◀── fetch from every tab / window
+        ├─ GET  /api/_events   live-update stream (changes from other windows, index ready, analysis done)
+        ├─ GET  /dl/<id>       single-use download of an export
+        └─ POST /__control/*   launcher-only (secret header): hand-over, quit
+ soc-server.exe: the same server without the launcher (CLI: serve / ingest / import / call) for scripts and tests
 
 soc-core
   ingest     enumerate .evtx → SHA-256 (read-only) → run Hayabusa ║ parse records → index → post-process
   hayabusa   verified binary (SHA-256 pinned), per-case rule set, dfir-timeline -t jsonl, verbatim load
   extract    field mapping by event ID → entities, edges, key events, processes, network connections
   store      SQLite case database (alerts, entities, edges, links, processes, annotations, offsets)
-  search     Tantivy index of raw events and alerts, Lucene-style query bar
+  search     Tantivy index of raw events (the "Raw events" data view)
+  discover   Tantivy "detections index" of every Hayabusa detection: KQL / Lucene (kql.rs), virtual scrolling,
+             histogram, field statistics, autocomplete values, surrounding events, CSV / JSONL export
+  inv        the investigation: marks (phase, verdict, note, on-timeline, label, pin, tie, group), free-text
+             timeline entries, exact undo, JSON export / import
+  uistate    the global store on disk: global settings (ui-state.json), per-case state (case DB), defaults
+  import     Hayabusa CSV / JSON / JSONL results (any profile) as a case
   links      alert↔event ties, process ancestry, correlation candidates, analyst-view links, clock skew
   narrative  template sentences + dashboard cards for a time range
   graph      graph / timeline / process-tree queries
@@ -92,8 +101,9 @@ microsecond timestamp and the same event ID.
 
 | Area | Choice | Why | Alternatives considered |
 |---|---|---|---|
-| Shell | **Tauri 2** (Rust + WebView2) | Small binary, Rust core shared with the test server, frontend testable in a normal browser. | Electron (≥120 MB, Node runtime) |
-| WebView | **Evergreen WebView2 runtime required** | Keeps Hayabusa GUI a single ~35 MB file. Present on Windows 11 and on Windows 10 with current Edge. Hayabusa GUI checks for it and explains what to install if it is missing. | Bundling a fixed-version runtime (+~180 MB, no longer a single file) |
+| Shell (2.0) | **Local web app**: a launcher starts an axum server on 127.0.0.1 and opens the default browser | Any number of real browser windows (detached pages and panels), the analyst's own browser (zoom, find, printing), the Clipboard API (localhost is a secure context), no WebView2 runtime; still a single 32 MB executable | Tauri 2 / WebView2 (1.x: one window, no multi-window sync), Electron (≥120 MB) |
+| Detections index | **Tantivy** (per case, `case/discover/<build>/`) | Kibana Discover needs field:value / wildcard / range / phrase queries, top-N field statistics, histograms and sorted virtual scrolling over 650k+ rows in < 1 s: an inverted index with fast (columnar) fields does all of it in one place; the same engine already indexes the raw events | SQLite FTS5 (no per-field ranges / aggregations, slow sorting of large results), DuckDB (fast scans, weak full-text, no word positions; +30 MB) |
+| Live sync | one global store (server side: `ui-state.json` + the case DB) + a fetch-streamed event channel | every window (tabs, detached pages, a second browser) sees changes at once; state survives restarts | BroadcastChannel only (same browser profile, lost on restart), WebSocket (more code, same effect) |
 | Hayabusa packaging | **Embedded zip** (exe + rules + config + licenses), extracted once to `%LOCALAPPDATA%\soc-tool\hayabusa-4.4.0-<hash>` and checked against the pinned SHA-256 before every run | Single executable, tamper-evident, reproducible | Folder next to Hayabusa GUI; live-response build with encoded rules (fewer AV hits, but rule files can't be hashed or shown) |
 | Raw-event parsing | **hayabusa-evtx** crate, same git revision as Hayabusa 4.4.0 | Records parse exactly as Hayabusa sees them; streaming, no temporary JSON | `hayabusa search -r ".*"` dump (2–4× input size on disk, slower) |
 | Raw-event store | **Tantivy** full-text index | Lucene query syntax suits a Kibana-style bar; JSON field indexing gives `Field:value` on any event field; fast fields give time histograms and sorting; compressed doc store holds the raw event JSON. Handles tens of millions of documents. | SQLite FTS5 (slower and larger at this scale), DuckDB (weak full-text, +30 MB) |
@@ -117,7 +127,7 @@ Bundle sizes: frontend JS 0.77 MB (0.24 MB gzip); Hayabusa GUI 35 MB including t
 * Views query on demand and cap results (graph edges, timeline markers fall back to bins, summary sentences).
 * **Page cache (frontend).** Pages are rebuilt when opened and the backend answers one request at a time (one
   shared SQLite connection), so switching quickly between pages used to queue the same large queries behind each
-  other. The frontend keeps the last 48 answers keyed by case folder, data version, method and parameters, shows
+  other. The frontend keeps the last 64 answers keyed by case folder, data version, method and parameters, shows
   them at once, and joins an identical request that is already on its way. Any call that is not on the read-only
   list (`api.ts`) clears the cache; the data version changes when a case is opened, an analysis finishes, offsets
   or annotations change. While an analysis runs nothing is cached.
@@ -147,10 +157,19 @@ Bundle sizes: frontend JS 0.77 MB (0.24 MB gzip); Hayabusa GUI 35 MB including t
 
 ## Offline and security
 
-* No network access at runtime. `update-rules` is never called; the header shows **Offline**. No online
-  features exist in v1.
-* soc-server binds to 127.0.0.1 only. Hayabusa GUI exposes one IPC command and the dialog plugin; no shell or
-  filesystem plugin is enabled. CSP restricts the page to its own assets.
+* No network access at runtime except a threat-intelligence lookup the analyst starts. `update-rules` is never
+  called; the header shows **Local · offline**. The web UI loads nothing from other hosts (checked by the e2e security
+  tests on every page).
+* **Local web server security (2.0).** The server binds to 127.0.0.1 only (a random free port, or a fixed one from
+  `--port` / `launcher.json`, with a fallback when it is taken). Every start makes a new 256-bit session token. The
+  launcher opens the browser on a one-time sign-in URL (`/auth?code=…`, 2 minutes, single use) that sets an HttpOnly,
+  SameSite=Strict cookie for the page; the page then receives the token in its HTML and sends it in the `X-HG-Token`
+  header with every API call. Requests with a foreign `Host` header (DNS rebinding) get 421, a foreign `Origin` 401,
+  CORS preflights 403; no CORS headers are ever sent. The page's CSP allows only its own origin (`default-src 'self'`,
+  no inline scripts, no frames). Downloads are single-use links that need the cookie. The launcher's control endpoint
+  (hand-over to a second start, quit) needs a secret from `instance.json` and refuses browsers. The log keeps method
+  names and timings only; paths in warnings are replaced by `<path>`. A restarted server invalidates old tabs: they
+  show "This tab is no longer signed in" and never sign themselves in again.
 * EVTX content is treated as data: never executed, never written to disk outside the case folder, HTML
   exports escape every value.
 * Live collection exports with `wevtutil epl` into the case and analyses the copies.

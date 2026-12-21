@@ -1,4 +1,4 @@
-# Known limitations (v1.0.0, Hayabusa 4.4.0, rules 58f8f145)
+# Known limitations (v2.0.0, Hayabusa 4.4.0, rules 58f8f145)
 
 ## What Hayabusa cannot detect (or detects under different labels)
 
@@ -118,8 +118,6 @@
   search says so when it happens. New cases keep words up to 256 characters.
 * **The activity strip uses UTC hours.** In a local zone with a half-hour offset (e.g. UTC+05:30) its hourly bars
   are half an hour off the local hour boundaries; typed From / To times are exact in any zone.
-* **GNU toolchain builds** (the portable toolchain in `..\toolchain`) need `WebView2Loader.dll` next to
-  `Hayabusa-GUI.exe`; `build.ps1` copies it. MSVC builds link it statically and stay a single file.
 
 ## Threat intel (1.1)
 
@@ -135,3 +133,30 @@
 * Documentation addresses (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) are not public and never sent; the
   synthetic demo case uses them with a local stand-in for the two services (`tests/intel/mock_ti.py`).
 
+## The local web app (2.0)
+
+* **Antivirus web scanning.** Products that inspect web traffic (seen with Kaspersky Premium's web protection) also
+  scan the browser's connection to 127.0.0.1 and may replace an answer that contains detection data (Mimikatz command
+  lines, encoded PowerShell) with their own block page (HTTP 499). Hayabusa GUI says so in the header (**⚠ Antivirus
+  blocked N answers**) and never retries or disguises the data; the page then shows partial results. The fix is an
+  exclusion for Hayabusa GUI / `http://127.0.0.1` in that product, which is the administrator's decision.
+* **No drag-and-drop of evidence.** A browser page does not learn where a dropped file lives, and the analysis must
+  read the original file in place (read-only, hashed). Paths are typed / pasted or chosen with the built-in browser
+  of folders.
+* **Imported Hayabusa results** have no raw events: the Raw events view, topology, devices, process tree and
+  analyst-view links stay empty for such a case; Search, marking, the Hayabusa Timeline and exports work.
+* **Pop-up blockers.** "Open in new window" uses `window.open` from a click; a browser set to block all pop-ups
+  shows a notice and the page stays where it is. Window positions are restored as far as the browser allows (browsers
+  may keep a window inside the screen or ignore the position on some window managers).
+* **One sign-in per start.** The sign-in link the launcher opens works once and for two minutes. Tabs of an earlier
+  start cannot sign in again (by design); start Hayabusa GUI again or click its notification-area icon for a new tab.
+* **Copy image** needs a browser with the asynchronous Clipboard API for images (Chrome / Edge 76+, Firefox 127+,
+  Safari 13.1+). The test machine had no Microsoft Word: pasting was verified through the Windows clipboard (the PNG
+  that Word receives) and the saved pictures, not inside Word itself.
+* **Filter lists of the Hayabusa Timeline** offer up to 5,000 computers, tactics and rules (most frequent first);
+  type any other value in the alert list's search box (`RuleTitle:"…"`).
+* **At most 200,000 detections per marking action** ("Select all", "Mark all results…", marking an Alerts group):
+  narrow the search (a level, a host, a time range) and mark in parts. Undo keeps the previous state of up to 10,000
+  of them.
+* **Browser zoom** is supported from 50 % to 200 % (tested). The sidebar collapses to its keys below 1,000 px of
+  window width.
