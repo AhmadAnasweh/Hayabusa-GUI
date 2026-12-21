@@ -64,8 +64,6 @@ async function hits(page: Page) {
 const CASES_UNDER_TEST: { key: string; dir: () => string; private: boolean }[] = [{ key: 'synthetic-569k', dir: () => SYN, private: false }];
 if (REAL) CASES_UNDER_TEST.push({ key: 'real-collection', dir: () => REAL, private: true });
 
-test.describe.configure({ mode: 'serial' });
-
 for (const C of CASES_UNDER_TEST) {
   test.describe(`Performance: ${C.key}`, () => {
     test.skip(({ channel }) => channel !== 'chrome', 'measured once, in Chrome');
@@ -109,10 +107,26 @@ for (const C of CASES_UNDER_TEST) {
       const pane = await view(page, 'search');
       const n = await hits(page);
       const first = Date.now() - t0;
-      const nav = await page.evaluate(() => { const e = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming; return { dcl: Math.round(e.domContentLoadedEventEnd), load: Math.round(e.loadEventEnd) }; });
-      save(`${C.key}.load`, { shell_ms: shell, case_ready_ms: ready, first_results_ms: first, detections: n, ...nav });
+      const timing = () => page.evaluate(() => {
+        const e = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming;
+        const fcp = performance.getEntriesByType('paint').find((x) => x.name === 'first-contentful-paint');
+        const js = (performance.getEntriesByType('resource') as PerformanceResourceTiming[]).filter((r) => /\/assets\/.*\.js$/.test(r.name)).map((r) => ({ start: Math.round(r.startTime), ms: Math.round(r.duration), kb: Math.round((r.encodedBodySize || r.transferSize) / 1024) }));
+        return { fcp: Math.round(fcp?.startTime ?? -1), response_end: Math.round(e.responseEnd), dcl: Math.round(e.domContentLoadedEventEnd), load: Math.round(e.loadEventEnd), js };
+      });
+      const cold = await timing();
+      // the same tab again (the bundle comes from the browser cache, like every visit after the first)
+      const t1 = Date.now();
+      await page.reload();
+      await page.locator('.shell').waitFor();
+      const warmShell = Date.now() - t1;
+      const warm = await timing();
+      save(`${C.key}.load`, { shell_ms: shell, case_ready_ms: ready, first_results_ms: first, detections: n, cold, warm_shell_ms: warmShell, warm });
       expect(n).toBeGreaterThan(500_000);
-      expect(shell, 'UI shell < 3 s').toBeLessThan(3000);
+      // "initial load feedback < 3 s": the boot screen is painted as soon as index.html arrives
+      expect.soft(cold.fcp, 'first paint (feedback) < 3 s').toBeGreaterThan(0);
+      expect.soft(cold.fcp, 'first paint (feedback) < 3 s').toBeLessThan(3000);
+      expect.soft(shell, 'UI shell < 3 s (first visit)').toBeLessThan(3000);
+      expect.soft(warmShell, 'UI shell < 3 s (later visits)').toBeLessThan(3000);
       await page.screenshot({ path: test.info().outputPath(`${C.key}-search.png`) });
       void pane;
     });
@@ -136,7 +150,7 @@ for (const C of CASES_UNDER_TEST) {
         server.push(r.took_ms);
       }
       save(`${C.key}.search`, { ui_ms: stats(ui), server_ms: stats(server), queries: QS.length });
-      expect(stats(ui).p95, 'search p95 (UI) < 1 s').toBeLessThan(1000);
+      expect.soft(stats(ui).p95, 'search p95 (UI) < 1 s').toBeLessThan(1000);
     });
 
     test('scrolling the results and dragging the brushes stay smooth', async ({ page }) => {
@@ -183,10 +197,10 @@ for (const C of CASES_UNDER_TEST) {
       await page.mouse.up();
       const fBrush = (await frames(page, false)) as number[];
       save(`${C.key}.frames`, { scroll: stats(fScroll), rows_after_jump_ms: rowsAfterJump, histogram_drag: stats(fHist), timeline_drag: stats(fBrush) });
-      expect(stats(fBrush).p95, 'timeline brush p95 frame (ms)').toBeLessThan(50);
-      expect(stats(fHist).p95, 'histogram brush p95 frame (ms)').toBeLessThan(50);
-      expect(stats(fScroll).p95, 'scrolling p95 frame (ms)').toBeLessThan(50);
-      expect(rowsAfterJump, 'rows after jumping to the middle').toBeLessThan(1500);
+      expect.soft(stats(fBrush).p95, 'timeline brush p95 frame (ms)').toBeLessThan(50);
+      expect.soft(stats(fHist).p95, 'histogram brush p95 frame (ms)').toBeLessThan(50);
+      expect.soft(stats(fScroll).p95, 'scrolling p95 frame (ms)').toBeLessThan(50);
+      expect.soft(rowsAfterJump, 'rows after jumping to the middle').toBeLessThan(1500);
       await page.screenshot({ path: test.info().outputPath(`${C.key}-timeline.png`) });
     });
 
@@ -231,8 +245,8 @@ for (const C of CASES_UNDER_TEST) {
       const warm = samples.slice(1, 4), end = samples.slice(-3);
       const avg = (a: typeof samples, f: 'heap_mb' | 'rss_mb') => a.reduce((x, y) => x + y[f], 0) / Math.max(1, a.length);
       save(`${C.key}.soak`, { minutes, rounds: k, samples });
-      expect(avg(end, 'heap_mb'), 'page heap at the end vs after warm-up').toBeLessThan(Math.max(avg(warm, 'heap_mb') * 1.6, avg(warm, 'heap_mb') + 120));
-      expect(avg(end, 'rss_mb'), 'server memory at the end vs after warm-up').toBeLessThan(Math.max(avg(warm, 'rss_mb') * 1.6, avg(warm, 'rss_mb') + 400));
+      expect.soft(avg(end, 'heap_mb'), 'page heap at the end vs after warm-up').toBeLessThan(Math.max(avg(warm, 'heap_mb') * 1.6, avg(warm, 'heap_mb') + 120));
+      expect.soft(avg(end, 'rss_mb'), 'server memory at the end vs after warm-up').toBeLessThan(Math.max(avg(warm, 'rss_mb') * 1.6, avg(warm, 'rss_mb') + 400));
     });
   });
 }

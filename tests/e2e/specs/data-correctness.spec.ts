@@ -83,7 +83,13 @@ async function compareRow(hg: Hg, o: any) {
   const doc = hg.pane().getByRole('region', { name: 'Detection details' });
   await expect(doc).toBeVisible();
   const kv: Record<string, string> = Object.fromEntries(
-    await doc.locator('.kvt tr').evaluateAll((trs) => trs.map((tr) => [(tr.querySelector('td.k')?.childNodes[0]?.textContent ?? '').trim(), (tr.querySelector('td.v')?.textContent ?? '').trim()])),
+    // a field name can be in Details (badge D) and in AllFieldInfo (badge A) with different values: keep both apart
+    await doc.locator('.kvt tr').evaluateAll((trs) => trs.flatMap((tr) => {
+      const k = (tr.querySelector('td.k')?.childNodes[0]?.textContent ?? '').trim();
+      const g = (tr.querySelector('td.k .grp')?.textContent ?? '').trim();
+      const v = (tr.querySelector('td.v')?.textContent ?? '').trim();
+      return g ? [[`${k}|${g}`, v]] : [[k, v]];
+    })),
   );
   for (const f of ['RuleTitle', 'Level', 'Computer', 'Channel', 'EventID', 'RecordID']) {
     if (o[f] === undefined) continue;
@@ -94,7 +100,7 @@ async function compareRow(hg: Hg, o: any) {
   // every Details value is shown (as its own row)
   for (const [k, v] of Object.entries(o.Details ?? {})) {
     if (v === '' || v === null || typeof v === 'object') continue;
-    const shown = kv[k] ?? kv[`Details.${k}`];
+    const shown = kv[`${k}|D`] ?? kv[k];
     expect(shown, `Details.${k} of record ${o.RecordID}`).toBeDefined();
     expect(norm(shown)).toBe(norm(v));
   }
