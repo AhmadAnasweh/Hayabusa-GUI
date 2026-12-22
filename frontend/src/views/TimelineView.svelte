@@ -6,6 +6,8 @@
   //  * Shift + drag (or the middle button) pans; the wheel scrolls the lanes, and zooms over the time axis, with Ctrl
   //    (touchpad pinch) or when every lane fits; + / - / arrow keys zoom and pan too;
   //  * hover shows a crosshair with the time under the cursor and the detections under it;
+  //  * the list below holds the detections of the selected range; a click on a square, a host name or overlapping
+  //    markers narrows it to those;
   //  * every lane is reachable (the lane area scrolls; the axis stays on top); all levels are shown by default.
   // Pointer events are captured: a drag that leaves the chart still ends where the mouse is released.
   import { onMount, untrack } from 'svelte';
@@ -13,8 +15,11 @@
   import { utcFormat, timeFormat } from 'd3-time-format';
   import { call } from '../lib/api';
   import { app, prefs, shared, inv, drill, openDetail, toast, go, setRange, showMenu } from '../lib/state.svelte';
+  import type { Pill } from '../lib/state.svelte';
   import { SEV, LINK_COLOR, fmtTs, fmtDur, sev, parseJsonArr, sourceLabel, parseTs, phaseColor, fmtNum } from '../lib/format';
   import { alertMenu, markQuery } from '../lib/marking';
+  import RangeList from '../components/RangeList.svelte';
+  import type { Focus } from '../components/RangeList.svelte';
 
   interface Props {
     /** 'builtin' = pinned Hayabusa rules, 'custom' = packs / own rules / IOC, '' = all */
@@ -36,8 +41,21 @@
   let showKey = $state(pageCfg.showKey ?? true);
   let showLinks = $state(pageCfg.showLinks ?? true);
   let applyOffsets = $state(pageCfg.applyOffsets ?? true);
+  // the detections below the timeline: shown, how much of the height they get, and what a click narrowed them to
+  let showList = $state<boolean>(pageCfg.showList ?? true);
+  let listShare = $state<number>(pageCfg.listShare ?? 0.42);
+  let focus = $state<Focus | null>(null);
+  /** on a device's page: one lane, and the page itself scrolls (no height to divide) */
+  const embedded = $derived(hosts.length > 0);
+  let split: HTMLDivElement | undefined = $state();
+  let splitting = $state(false);
+  function splitMove(e: PointerEvent) {
+    if (!splitting || !split) return;
+    const r = split.getBoundingClientRect();
+    listShare = Math.round(Math.min(0.8, Math.max(0.15, (r.bottom - e.clientY) / r.height)) * 1000) / 1000;
+  }
   $effect(() => {
-    const v = { minLevel, laneMode, showKey, showLinks, applyOffsets };
+    const v = { minLevel, laneMode, showKey, showLinks, applyOffsets, showList, listShare };
     untrack(() => {
       if (JSON.stringify(shared.pages[pageKey] ?? {}) !== JSON.stringify(v)) shared.pages = { ...shared.pages, [pageKey]: v };
     });
@@ -119,6 +137,7 @@
     untrack(() => {
       if (k === lastRange) return;
       lastRange = k;
+      focus = null; // a click on a square belonged to the period before
       fromText = shared.range.from !== null ? fmtTs(shared.range.from, prefs.tz, false).replace(/ (UTC|[+-]\d\d:\d\d)$/, '') : '';
       toText = shared.range.to !== null ? fmtTs(shared.range.to, prefs.tz, false).replace(/ (UTC|[+-]\d\d:\d\d)$/, '') : '';
       if (data) fitView();
@@ -395,7 +414,7 @@
     hoverPx = px >= LEFT && px <= LEFT + plotW ? px : null;
     const s = sel;
     const h = hitAt(px, py);
-    canvas.style.cursor = h ? 'pointer' : s && (Math.abs(px - s.a) <= 7 || Math.abs(px - s.b) <= 7) ? 'ew-resize' : s && px > s.a && px < s.b && inStrip(py) ? 'grab' : px > LEFT ? 'crosshair' : 'default';
+    canvas.style.cursor = h ? 'pointer' : s && (Math.abs(px - s.a) <= 7 || Math.abs(px - s.b) <= 7) ? 'ew-resize' : s && px > s.a && px < s.b && inStrip(py) ? 'grab' : px > LEFT ? 'crosshair' : laneAt(px, py) ? 'pointer' : 'default';
     if (!h) {
       tip = null;
       return;
@@ -431,15 +450,47 @@
   }
   function click(px: number, py: number, e: PointerEvent) {
     const h = hitAt(px, py);
-    if (!h) return;
+    if (!h) {
+      // a host (or user) name: its detections; an empty place: the whole range again
+      const l = laneAt(px, py);
+      setFocus(l ? { label: l, ...laneFilter(l) } : null);
+      return;
+    }
     const r = h.ref;
     const stack = h.kind === 'alert' ? hits.filter((o) => o.kind === 'alert' && Math.abs(o.x - h.x) <= 4 && Math.abs(o.y - h.y) <= 4) : [];
-    if (stack.length > 1) drill({ label: `${stack.length} overlapping detections on the timeline`, tab: 'alerts', alertIds: stack.map((s) => s.ref.id) });
+    if (stack.length > 1) setFocus({ label: `${stack.length} overlapping detections`, ids: stack.map((s) => s.ref.id) });
     else if (h.kind === 'alert') openDetail({ type: 'alert', id: r.id });
     else if (h.kind === 'link') openDetail({ type: 'link', ids: [r.id] });
     else if (h.kind === 'key') openDetail({ type: 'event', uid: r.uid });
-    else if (h.kind === 'bin') drill({ label: `${r.n} detections on ${r.lane}`, tab: 'alerts', host: laneMode === 'host' ? r.lane : undefined, query: laneMode === 'user' ? `"${r.lane}"` : '', from: Math.floor(r.t0), to: Math.ceil(r.t1) });
+    else if (h.kind === 'bin') setFocus({ label: `${fmtNum(square(r).n)} on ${r.lane}`, from: Math.floor(r.t0), to: Math.ceil(r.t1) - 1, ...laneFilter(r.lane) });
     void e;
+  }
+  /** A square on the chart: one per severity, on top of each other. Together they are what the analyst sees there. */
+  function square(r: any): { n: number; levels: { level: number; n: number }[] } {
+    const levels = sortedBins.filter((b: any) => b.bin === r.bin && b.lane === r.lane).map((b: any) => ({ level: b.level, n: b.n })).reverse();
+    return { n: levels.reduce((a: number, b: any) => a + b.n, 0), levels };
+  }
+  /** the lane whose name is at this place (left of the chart) */
+  function laneAt(px: number, py: number): string | null {
+    if (px >= LEFT - 4 || inStrip(py)) return null;
+    return lanes[Math.floor((py - AXIS - DENS) / LANE)] ?? null;
+  }
+  // lanes that are no single host or user ("Cross-host correlations", "(no user)") cannot be asked for by name
+  const laneFilter = (l: string) => (laneMode === 'host' ? (l === 'Cross-host correlations' ? {} : { host: l }) : l === '(no user)' ? {} : { user: l });
+  function setFocus(f: Focus | null) {
+    focus = f;
+    if (f) showList = true;
+  }
+  /** What a square or the list shows, on the Search page. */
+  function toSearch(r: { filters: Pill[]; query: string; from: number | null; to: number | null; ids: number[] | null }) {
+    shared.search.dataView = 'alerts';
+    shared.search.ids = r.ids;
+    shared.search.idsLabel = r.ids ? focus?.label ?? '' : '';
+    shared.search.query = r.query;
+    shared.search.lang = 'kql';
+    shared.search.filters = [...shared.search.filters.filter((p) => p.pinned), ...r.filters];
+    if (!r.ids) setRange(r.from, r.to);
+    go('search');
   }
   function context(e: MouseEvent) {
     const { px, py } = pt(e);
@@ -449,24 +500,38 @@
       alertMenu(e, { id: h.ref.id, ts: h.ref.ts, rule_title: h.ref.rule_title, host: h.ref.host, mitre_tactics: h.ref.mitre_tactics });
     } else if (h.kind === 'bin') {
       const r = h.ref;
-      const request = { query: laneMode === 'user' ? `"${r.lane}"` : '', lang: 'kql', filters: laneMode === 'host' ? [{ field: 'Host', op: 'is', value: r.lane, negate: false }, { field: 'Level', op: 'is', value: SEV[r.level].name, negate: false }] : [], from_ts: Math.floor(r.t0), to_ts: Math.ceil(r.t1) };
+      const sq = square(r);
+      const src = sources === 'builtin' ? ['hayabusa', 'soc-tool'] : sources === 'custom' ? ['pack', 'custom', 'ioc'] : [];
+      // exactly what the square counts: its period and lane, the timeline's rules and severities
+      const request = {
+        query: laneMode === 'user' && r.lane !== '(no user)' ? `"${r.lane}"` : '',
+        lang: 'kql',
+        filters: [
+          ...(laneMode === 'host' && r.lane !== 'Cross-host correlations' ? [{ field: 'Host', op: 'is', value: r.lane, negate: false }] : []),
+          ...(src.length ? [{ field: 'Source', op: 'is_one_of', value: '', values: src, negate: false }] : []),
+          ...(minLevel > 1 ? [{ field: 'Level', op: 'is_one_of', value: '', values: [1, 2, 3, 4, 5].filter((n) => n >= minLevel).map((n) => SEV[n].name), negate: false }] : []),
+        ] as Pill[],
+        from_ts: Math.floor(r.t0),
+        to_ts: Math.ceil(r.t1) - 1,
+      };
       showMenu(e, [
-        { label: `Show these ${fmtNum(r.n)} detections on the Search page`, action: () => click(px, py, e as PointerEvent) },
+        { label: `List these ${fmtNum(sq.n)} detections below`, action: () => click(px, py, e as PointerEvent) },
+        { label: 'Show them on the Search page', action: () => toSearch({ filters: request.filters, query: request.query, from: request.from_ts, to: request.to_ts, ids: null }) },
         { label: 'Select this period as the time range', action: () => setRange(r.t0, r.t1) },
-        { label: `Add all ${fmtNum(r.n)} to the timeline`, action: () => markQuery(request, { timeline: 'add' }, `${r.n} detections added to the timeline`) },
-        { label: 'Mark all as phase', children: prefs.phases.map((p) => ({ label: p.name, swatch: phaseColor(p.name, prefs.phases, prefs.theme), action: () => markQuery(request, { phase: p.name }, `${r.n} detections marked as ${p.name}`) })) },
-      ], `${fmtNum(r.n)} ${sev(r.level).name} detections on ${r.lane}`);
+        { label: `Add all ${fmtNum(sq.n)} to the timeline`, action: () => markQuery(request, { timeline: 'add' }, `${sq.n} detections added to the timeline`) },
+        { label: 'Mark all as phase', children: prefs.phases.map((p) => ({ label: p.name, swatch: phaseColor(p.name, prefs.phases, prefs.theme), action: () => markQuery(request, { phase: p.name }, `${sq.n} detections marked as ${p.name}`) })) },
+      ], `${fmtNum(sq.n)} detections on ${r.lane}`);
     }
   }
   function tipHtml(best: Hit): string {
     const r = best.ref;
     const stack = best.kind === 'alert' ? hits.filter((o) => o.kind === 'alert' && Math.abs(o.x - best.x) <= 4 && Math.abs(o.y - best.y) <= 4) : [];
-    if (stack.length > 1) return `<b>${stack.length} detections overlap here</b><br>${fmtTs(Math.min(...stack.map((h) => h.ref.ts)), prefs.tz)} → ${fmtTs(Math.max(...stack.map((h) => h.ref.ts)), prefs.tz)}<br>highest: ${sev(Math.max(...stack.map((h) => h.ref.level))).name}<br>${[...new Set(stack.map((h) => esc(h.ref.rule_title)))].slice(0, 4).join('<br>')}<br><i>click: list them · wheel: zoom in</i>`;
+    if (stack.length > 1) return `<b>${stack.length} detections overlap here</b><br>${fmtTs(Math.min(...stack.map((h) => h.ref.ts)), prefs.tz)} → ${fmtTs(Math.max(...stack.map((h) => h.ref.ts)), prefs.tz)}<br>highest: ${sev(Math.max(...stack.map((h) => h.ref.level))).name}<br>${[...new Set(stack.map((h) => esc(h.ref.rule_title)))].slice(0, 4).join('<br>')}<br><i>click: list them below · wheel: zoom in</i>`;
     if (best.kind === 'alert') {
       const m = inv.marks[r.id];
-      return `<b>${esc(r.rule_title)}</b><br>${r.source && r.source !== 'hayabusa' ? `caught by: ${esc(sourceLabel(r.source, r.source_name))}<br>` : ''}${sev(r.level).name} · ${esc(r.host)}<br>${fmtTs(r.ts, prefs.tz)}<br>${esc(r.channel)} ${r.event_id}${r.is_correlation ? ' · correlation' : ''}<br><span class="mut">${esc(parseJsonArr(r.mitre_tactics).join(' '))} ${esc(parseJsonArr(r.mitre_tags).join(' '))}</span>${m?.phase ? `<br>marked: <b>${esc(m.phase)}</b>` : ''}<br><i>click: open · right-click: mark</i>`;
+      return `<b>${esc(r.rule_title)}</b><br>${prefs.threats && r.threat ? `<b style="color:var(--bad)">${esc(r.threat)}</b><br>` : ''}${r.source && r.source !== 'hayabusa' ? `caught by: ${esc(sourceLabel(r.source, r.source_name))}<br>` : ''}${sev(r.level).name} · ${esc(r.host)}<br>${fmtTs(r.ts, prefs.tz)}<br>${esc(r.channel)} ${r.event_id}${r.is_correlation ? ' · correlation' : ''}<br><span class="mut">${esc(parseJsonArr(r.mitre_tactics).join(' '))} ${esc(parseJsonArr(r.mitre_tags).join(' '))}</span>${m?.phase ? `<br>marked: <b>${esc(m.phase)}</b>` : ''}<br><i>click: open · right-click: mark</i>`;
     }
-    if (best.kind === 'bin') return `<b>${fmtNum(r.n)} detection(s)</b> (${sev(r.level).name}) on ${esc(r.lane)}<br>${fmtTs(r.t0, prefs.tz, false)} → ${fmtTs(r.t1, prefs.tz, false)}<br>e.g. ${esc(r.sample)}<br><i>click: list them · right-click: mark them · wheel: zoom in for single markers</i>`;
+    if (best.kind === 'bin') return `<b>${fmtNum(square(r).n)} detection${square(r).n === 1 ? '' : 's'}</b> on ${esc(r.lane)}: ${square(r).levels.map((l) => `${fmtNum(l.n)} ${sev(l.level).name}`).join(', ')}<br>${fmtTs(r.t0, prefs.tz, false)} → ${fmtTs(r.t1, prefs.tz, false)}<br>e.g. ${esc(r.sample)}<br><i>click: list them below · right-click: mark them · wheel: zoom in for single markers</i>`;
     if (best.kind === 'link') return `<span style="color:${LINK_COLOR}">analyst-view link</span> (${r.confidence})<br><b>${esc(r.label)}</b><br>${fmtTs(r.ts, prefs.tz)}${r.skew_dependent ? '<br>⚠ depends on uncorrected clocks' : ''}<br><i>click: show condition and evidence</i>`;
     return `<b>${esc(r.kind.replace(/_/g, ' '))}</b> (event, no detection implied)<br>${esc(r.host)} · ${r.event_id}<br>${fmtTs(r.ts, prefs.tz)}<br>${esc(r.user ?? '')} ${esc(r.ip ?? '')}`;
   }
@@ -532,6 +597,7 @@
     <label class="inline" title="Grey diamonds: service installs, log clears, account changes, explicit credentials (events, not detections)"><input type="checkbox" bind:checked={showKey} /> key events</label>
     <label class="inline" title="Dashed purple: relationships between hosts inferred by this tool (analyst-view links)"><input type="checkbox" bind:checked={showLinks} /> links</label>
     <label class="inline" title="Shift markers by the per-host clock offsets set on the Cases page"><input type="checkbox" bind:checked={applyOffsets} /> clock offsets</label>
+    <label class="inline" title="List the detections of the selected range under the timeline"><input type="checkbox" bind:checked={showList} data-testid="tl-show-list" /> list below</label>
     <div class="spacer"></div>
     {#if loading}<span class="mut small">loading…</span>{/if}
     <button class="btn small" onclick={() => zoomAt(LEFT + plotW / 2, 0.6)} title="Zoom in [+]" aria-label="Zoom in">＋</button>
@@ -557,11 +623,20 @@
   <div class="mut small status" data-testid="tl-status">
     {#if data}{fmtNum(data.total)} detection{data.total === 1 ? '' : 's'} in view on {lanes.length} {laneMode === 'host' ? 'host' : 'user'}{lanes.length === 1 ? '' : 's'}, all shown{data.mode === 'items' ? ' as individual markers' : ' (aggregated: each square counts every detection of its period; zoom in for single markers)'}.{#if minLevel > 1} Below {SEV[minLevel].name} hidden.{/if}{/if}
   </div>
-  <div class="tl" bind:this={wrap} onscroll={() => (scrollY = wrap?.scrollTop ?? 0)}>
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-    <canvas bind:this={canvas} tabindex="0" onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} onlostpointercapture={() => { if (dragState) cancel(); }}
-      onpointerleave={() => { if (!dragState) { tip = null; hoverPx = null; } }} oncontextmenu={(e) => { e.preventDefault(); context(e); }} onkeydown={keys}
-      aria-label="Timeline of detections per {laneMode}. Drag to select a time range; the Search page lists the same detections with the keyboard."></canvas>
+  <div class="stack" bind:this={split} style={embedded ? `grid-template-rows: auto${showList ? ' 8px 400px' : ''}` : showList ? `grid-template-rows: minmax(110px, ${1 - listShare}fr) 8px minmax(110px, ${listShare}fr)` : 'grid-template-rows: minmax(0, 1fr)'}>
+    <div class="tl" bind:this={wrap} onscroll={() => (scrollY = wrap?.scrollTop ?? 0)}>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <canvas bind:this={canvas} tabindex="0" onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} onlostpointercapture={() => { if (dragState) cancel(); }}
+        onpointerleave={() => { if (!dragState) { tip = null; hoverPx = null; } }} oncontextmenu={(e) => { e.preventDefault(); context(e); }} onkeydown={keys}
+        aria-label="Timeline of detections per {laneMode}. Drag to select a time range; the Search page lists the same detections with the keyboard."></canvas>
+    </div>
+    {#if showList && data}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div class="bar" class:on={splitting} class:fixed={embedded} role="separator" aria-orientation="horizontal" aria-label="Resize the list" tabindex="0"
+        onpointerdown={(e) => { (e.currentTarget as Element).setPointerCapture(e.pointerId); splitting = true; }} onpointermove={splitMove} onpointerup={() => (splitting = false)} onpointercancel={() => (splitting = false)}
+        onkeydown={(e) => { const d = e.key === 'ArrowUp' ? 0.03 : e.key === 'ArrowDown' ? -0.03 : 0; if (d) { listShare = Math.min(0.8, Math.max(0.15, listShare + d)); e.preventDefault(); } }}></div>
+      <RangeList {sources} {hosts} {minLevel} view={{ from: lo, to: hi }} {focus} onclear={() => (focus = null)} onsearch={toSearch} />
+    {/if}
   </div>
   {#if data && lanes.length === 0}<div class="empty">{sources === 'custom' ? 'No detections from your Sigma rules, community packs or IOC lists at this severity. Add rule folders or packs on the Cases page before the analysis.' : 'No detections at this severity in this period.'}</div>{/if}
 </div>
@@ -575,7 +650,12 @@
   .seg button + button { border-left: 1px solid var(--line2); }
   .seg button:hover { background: var(--hover); }
   .t { width: 160px; }
-  .tl { flex: 1; min-height: 120px; border: 1px solid var(--line); border-radius: var(--radius); overflow-y: auto; overflow-x: hidden; user-select: none; }
+  .stack { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+  .bar { cursor: row-resize; position: relative; touch-action: none; }
+  .bar::after { content: ''; position: absolute; top: 3px; left: 0; right: 0; height: 2px; background: var(--line); border-radius: 1px; }
+  .bar.fixed { visibility: hidden; }
+  .bar:hover::after, .bar.on::after, .bar:focus-visible::after { background: var(--accent); }
+  .tl { min-height: 0; border: 1px solid var(--line); border-radius: var(--radius); overflow-y: auto; overflow-x: hidden; user-select: none; }
   canvas { display: block; touch-action: none; outline: none; }
   canvas:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
   .status { min-height: 18px; }

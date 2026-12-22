@@ -1,7 +1,7 @@
 <script lang="ts">
   import { call } from '../lib/api';
   import { app, drill, openDetail, toast, useTab, addFilter, go, prefs } from '../lib/state.svelte';
-  import { fmtTs, parseJsonArr, sev, fmtDur, tacticName, jsonOr } from '../lib/format';
+  import { fmtTs, parseJsonArr, sev, fmtDur, tacticName, jsonOr, threatName } from '../lib/format';
   import Sev from './Sev.svelte';
   import JsonTree from './JsonTree.svelte';
   import Annotate from './Annotate.svelte';
@@ -97,6 +97,7 @@
       <h3>Detected by Hayabusa</h3>
       <div class="kv small">
         <div>Rule</div><div>{a.rule_title}</div>
+        {#if threatName(a.details, a.all_fields)}<div>Threat name</div><div class="mono"><b class="bad-text">{threatName(a.details, a.all_fields)}</b></div>{/if}
         <div>Rule ID</div><div class="mono">{a.rule_id}</div>
         <div>Rule version</div><div title="Sigma rules have no version number; the rule's modified date and the SHA-256 of the exact rule file identify the version used.">modified {a.rule_modified || r?.modified || 'n/a'} · status {a.rule_status || r?.status} · file SHA-256 <span class="mono">{r?.sha256?.slice(0, 16) ?? 'n/a'}…</span></div>
         <div>Rule file</div><div class="mono">{r?.rule_path ?? a.rule_file}</div>

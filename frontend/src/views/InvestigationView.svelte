@@ -28,7 +28,7 @@
 {:else if panel === 'builder'}
   <div class="one"><TimelineBuilder /></div>
 {:else}
-  <div class="split" bind:this={wrap} style="grid-template-columns: minmax(280px, {shared.inv.split}fr) 8px minmax(380px, {1 - shared.inv.split}fr)">
+  <div class="split" bind:this={wrap} style="grid-template-columns: minmax(280px, {shared.inv.split * 100}fr) 8px minmax(380px, {(1 - shared.inv.split) * 100}fr)">
     <section class="half" aria-label="Alerts"><AlertList /></section>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <div class="div" class:on={dragging} role="separator" aria-orientation="vertical" aria-label="Resize the two halves" tabindex="0"
@@ -38,6 +38,8 @@
 {/if}
 
 <style>
+  /* the shares are written as 27fr / 73fr, not .27fr / .73fr: when the list is at its smallest width, factors below 1 give
+     away only that part of the rest and left an empty strip on the right */
   .split { display: grid; min-height: 0; height: 100%; }
   .half { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
   .half > :global(*) { flex: 1; }

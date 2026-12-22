@@ -2,7 +2,8 @@
   import { onMount } from 'svelte';
   import { app, prefs, shared, inv, VIEWS, slots, setTheme, setTz, refreshStatus, toast, go, activeTab, startApp, openWindow, saveAsDefault, resetToDefault, undo, redo, applyTheme } from './lib/state.svelte';
   import type { View } from './lib/state.svelte';
-  import { call, BLOCKED_MSG } from './lib/api';
+  import { call, BLOCKED_MSG, retryBlocked } from './lib/api';
+  import { keyOf, isTyping } from './lib/keys';
   import { SEV, fmtEta } from './lib/format';
   import CaseView from './views/CaseView.svelte';
   import Page from './components/Page.svelte';
@@ -67,10 +68,19 @@
     }
   }
 
+  /** Ask again for what the antivirus blocked (after pausing it, or once it trusts Hayabusa GUI). */
+  function avRetry() {
+    retryBlocked();
+    app.dataVersion++;
+  }
+
   function onKey(e: KeyboardEvent) {
-    const tgt = e.target as HTMLElement;
-    const textInput = tgt?.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'range', 'color'].includes((tgt as HTMLInputElement).type);
-    const typing = tgt && (textInput || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT' || tgt.isContentEditable);
+    // a page or panel already used this key (Delete / Ctrl+A / Escape on the timeline)
+    if (e.defaultPrevented) return;
+    const text = isTyping(e);
+    // letters in a list jump to an item, so page keys wait; undo works there
+    const typing = text || (e.target as HTMLElement)?.tagName === 'SELECT';
+    const key = keyOf(e);
     if (e.key === 'Escape') {
       if (app.menu) app.menu = null;
       else if (app.dialog) { app.dialog.resolve(null); app.dialog = null; }
@@ -84,20 +94,20 @@
       }
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && !typing && hasCase) {
-      if (e.key.toLowerCase() === 'z' && !e.shiftKey) { undo(); e.preventDefault(); return; }
-      if (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey)) { redo(); e.preventDefault(); return; }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !text && hasCase && !app.dialog && !document.querySelector('.modal')) {
+      if (key.toLowerCase() === 'z' && !e.shiftKey) { undo(); e.preventDefault(); return; }
+      if (key.toLowerCase() === 'y' || (key.toLowerCase() === 'z' && e.shiftKey)) { redo(); e.preventDefault(); return; }
     }
     if (typing || e.ctrlKey || e.altKey || e.metaKey) return;
-    const v = VIEWS.find((x) => x.key === e.key);
+    const v = VIEWS.find((x) => x.key === key);
     if (v) {
       if (v.id !== 'case' && !hasCase) return toast('Open or create a case first');
       go(v.id);
       e.preventDefault();
-    } else if (e.key === 't') setTheme(prefs.theme === 'dark' ? 'light' : 'dark');
-    else if (e.key === 'u') setTz(prefs.tz === 'utc' ? 'local' : 'utc');
-    else if (e.key === '?') app.shortcuts = !app.shortcuts;
-    else if (e.key === '/') {
+    } else if (key === 't') setTheme(prefs.theme === 'dark' ? 'light' : 'dark');
+    else if (key === 'u') setTz(prefs.tz === 'utc' ? 'local' : 'utc');
+    else if (key === '?') app.shortcuts = !app.shortcuts;
+    else if (key === '/') {
       if (!hasCase) return;
       go('search');
       setTimeout(() => (document.querySelector('.pane.active [data-testid="query-input"]') as HTMLElement | null)?.focus(), 40);
@@ -133,7 +143,7 @@
     {/if}
     <div class="spacer"></div>
     {#if app.avBlocked}
-      <button class="chip conn-bad" style="cursor:pointer" onclick={() => toast(BLOCKED_MSG.replace(/^blocked: /, ''), 'error')} title={BLOCKED_MSG.replace(/^blocked: /, '')}>⚠ Antivirus blocked {app.avBlocked} answer{app.avBlocked === 1 ? '' : 's'}</button>
+      <button class="chip conn-bad" style="cursor:pointer" onclick={() => toast(BLOCKED_MSG.replace(/^blocked: /, ''), 'error', { label: 'Try again', run: avRetry })} title="{BLOCKED_MSG.replace(/^blocked: /, '')} The same request is not sent again for 5 minutes, so that it does not raise the same alert again; click to try again now.">⚠ Antivirus blocked {app.avBlocked} answer{app.avBlocked === 1 ? '' : 's'}</button>
     {/if}
     {#if !app.online}
       <span class="chip conn-bad" role="status" title="This window lost its connection to Hayabusa GUI. It reconnects automatically when the server is back (start Hayabusa GUI again if you quit it).">● Disconnected: reconnecting…</span>
@@ -248,6 +258,8 @@
         {#each VIEWS as v}<tr><td><span class="kbd">{v.key}</span></td><td>{v.label}</td></tr>{/each}
         <tr><td><span class="kbd">/</span></td><td>Search: focus the query bar</td></tr>
         <tr><td><span class="kbd">Ctrl</span> + <span class="kbd">Z</span> / <span class="kbd">Y</span></td><td>Undo / redo a mark or timeline change</td></tr>
+        <tr><td><span class="kbd">Delete</span></td><td>Hayabusa Timeline: take the selected entries off the timeline</td></tr>
+        <tr><td>Drag over the entries of the Hayabusa Timeline</td><td>Select them (from an empty place, or with <span class="kbd">Shift</span> from anywhere); drag a selected one to move them all; <span class="kbd">Alt</span> + <span class="kbd">↑</span> / <span class="kbd">↓</span>: one place earlier / later; <span class="kbd">Ctrl</span> + <span class="kbd">A</span>: all</td></tr>
         <tr><td><span class="kbd">T</span></td><td>Toggle dark / light theme</td></tr>
         <tr><td><span class="kbd">U</span></td><td>Toggle UTC / local time</td></tr>
         <tr><td>Drag on a timeline or histogram</td><td>Select a time range (applies to every page)</td></tr>

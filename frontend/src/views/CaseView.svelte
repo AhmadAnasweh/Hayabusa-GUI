@@ -144,11 +144,13 @@
       await call('case.create', { dir: newDir, name: newName.trim() });
       try { localStorage.setItem('soc.caseRoot', caseRoot.trim()); } catch { /* ignore */ }
       app.dataVersion++;
+      const created = newDir;
+      // evidence chosen with the case: straight on to the rules prompt, then the analysis. This form disappears as soon
+      // as the case is open (the case has its own page): the evidence is handed over, or it would be lost with the form
+      app.startWith = inputs.length ? $state.snapshot(inputs) : null;
       await refreshStatus();
-      toast(`Case created: ${newDir}`, 'ok');
+      toast(`Case created: ${created}`, 'ok');
       newName = '';
-      // evidence chosen with the case: straight on to the rules prompt, then the analysis
-      if (inputs.length) start();
     } catch (e) {
       toast(String(e), 'error');
     }
@@ -170,6 +172,12 @@
     await refreshStatus();
   }
   let askRules = $state(false);
+  $effect(() => {
+    if (!caseOpen || !app.startWith) return;
+    inputs = app.startWith;
+    app.startWith = null;
+    start();
+  });
   function start() {
     askRules = true; // ask which rules run before every analysis
   }

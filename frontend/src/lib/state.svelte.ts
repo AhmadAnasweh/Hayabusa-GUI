@@ -3,6 +3,7 @@ import type { Tz, Phase } from './format';
 import { DEFAULT_PHASES, setSevTheme, tzOffsetMin } from './format';
 import { call, cachedCall, cachePeek, connectEvents, invalidate, ORIGIN, net, session, callOnUnload, avBlocks, BLOCKED_MSG } from './api';
 import type { ServerEvent } from './api';
+import type { TemplateId } from './timeline';
 
 // ======================================================================= pages
 
@@ -119,6 +120,8 @@ export const prefs = $state({
   /** default columns of the Search results */
   columns: ['Level', 'Computer', 'RuleTitle', 'EventID', 'MitreTactics', 'Details'] as string[],
   exportOpts: { theme: 'light' as 'light' | 'dark', width: 880, hosts: true, tz: 'utc' as Tz, redact: false, title: 'Attack timeline', notes: true },
+  /** show the malware name of antivirus detections next to the rule title (every list, the timeline graphic) */
+  threats: true,
   windows: {} as Record<string, { x: number; y: number; w: number; h: number }>,
   lastCase: '',
   onboarded: false,
@@ -143,7 +146,7 @@ export const shared = $state({
   /** selected detections (any page) */
   selection: [] as number[],
   inv: {
-    layout: 'vertical' as 'vertical' | 'horizontal' | 'boxes',
+    layout: 'vertical' as TemplateId,
     scale: 'ordinal' as 'ordinal' | 'time',
     split: 0.42,
     list: { levels: [] as number[], computer: '', tactic: '', rule: '', q: '', onlyMarked: false },
@@ -160,6 +163,8 @@ export const inv = $state({
   rev: 0,
   marks: {} as Record<number, MarkRow>,
   manual: [] as any[],
+  /** notes of the phase boxes on the timeline */
+  boxes: {} as Record<string, string>,
   loaded: false,
 });
 
@@ -184,6 +189,8 @@ export const app = $state({
   dialog: null as null | { title: string; text?: string; value?: string; placeholder?: string; multiline?: boolean; ok: string; color?: boolean; resolve: (v: string | null) => void },
   /** the detections index of the case is being built */
   indexing: null as null | { done: number; total: number; phase: string },
+  /** evidence chosen in the New case form: the page of the case that was just created goes on with it */
+  startWith: null as null | string[],
   /** answers an antivirus blocked (Kaspersky web protection scans 127.0.0.1 traffic) */
   avBlocked: 0,
   undo: [] as { label: string; undo: () => Promise<void>; redo: () => Promise<void> }[],
@@ -419,6 +426,53 @@ export async function copyText(s: string) {
     toast('Could not copy to the clipboard', 'error');
   }
 }
+/**
+ * Copy text that still has to be fetched. The browser allows a copy only right after a click: the clipboard item is
+ * made at once and its text follows. `make` returns the text and what to say afterwards; an empty text copies nothing.
+ */
+export async function copyLater(make: () => Promise<{ text: string; done: string }>) {
+  let done = '';
+  const EMPTY = 'nothing to copy';
+  try {
+    const blob = make().then((r) => {
+      if (!r.text) throw new Error(r.done || EMPTY);
+      done = r.done;
+      return new Blob([r.text], { type: 'text/plain' });
+    });
+    blob.catch(() => {}); // reported below
+    await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]).catch(async (e) => {
+      await blob; // the reason, when fetching the text was what failed
+      throw e;
+    });
+    toast(done, 'ok');
+  } catch (e: any) {
+    toast(`Not copied: ${String(e?.message ?? e)}`, 'error');
+  }
+}
+/** Copy a whole column of a search result: every value in the order shown, or each distinct value once. */
+export function copyColumn(request: any, field: string, mode: 'all' | 'unique' | 'counts') {
+  return copyLater(async () => {
+    const r = await discover('discover.column', { ...request, field, unique: mode !== 'all', tz: prefs.tz });
+    const n = (x: number) => x.toLocaleString('en-US');
+    // one value per line: a line break inside a value would make two of it
+    const one = (v: string) => v.replace(/\r?\n/g, ' ');
+    const lines: string[] = mode === 'all' ? r.values.map(one) : r.values.map((v: any) => (mode === 'counts' ? `${one(v.value)}\t${v.count}` : one(v.value)));
+    const without = r.examined - r.with_value;
+    const partial = r.examined < r.total ? ` Only the first ${n(r.examined)} of ${n(r.total)} results were read: narrow the search for the rest.` : '';
+    return {
+      text: lines.join('\r\n'),
+      done: lines.length ? `Copied ${n(lines.length)} ${mode === 'all' ? '' : 'different '}value${lines.length === 1 ? '' : 's'} of ${field}${without ? ` (${n(without)} results have none)` : ''}.${partial}` : `no result has a value in ${field}`,
+    };
+  });
+}
+/** The menu entries that copy a column of a search result (column menu, field list). */
+export function copyColumnItems(request: any, field: string, total: number | null): MenuItem[] {
+  return [
+    { label: `Copy all values of ${field}`, hint: total === null ? '' : `${total.toLocaleString('en-US')} results`, action: () => copyColumn(request, field, 'all') },
+    { label: 'Copy unique values', hint: 'each value once', action: () => copyColumn(request, field, 'unique') },
+    { label: 'Copy unique values with counts', hint: 'for Excel', action: () => copyColumn(request, field, 'counts') },
+  ];
+}
 
 export const caseOpen = () => !!app.status?.case;
 
@@ -438,7 +492,9 @@ export async function invChange(label: string, method: string, params: any): Pro
   const r = await call(method, params);
   await loadInv();
   const before = r.before;
-  if (method === 'inv.manual_delete') {
+  if (method === 'inv.reset' || method === 'inv.box_note') {
+    pushFlip(label, r);
+  } else if (method === 'inv.manual_delete') {
     const state = before;
     const id = params.id;
     pushUndo(label, async () => { await call('inv.restore', { manual: [{ id, state }] }); }, async () => { await call('inv.manual_delete', { id }); });
@@ -470,20 +526,19 @@ export async function invChange(label: string, method: string, params: any): Pro
   }
   return r;
 }
-/** Several investigation changes as one undo step (reordering entries that share a time). */
+/** Several investigation changes as one (all or none) and one undo step: moving or deleting many entries together. */
 export async function invBatch(label: string, calls: { method: string; params: any }[]) {
-  let items: any[] = [];
-  let manual: any[] = [];
-  for (const c of calls) {
-    const r = await call(c.method, c.params);
-    if (Array.isArray(r.before)) items.push(...r.before);
-    else if (c.method === 'inv.manual_set') manual.push({ id: r.id, state: r.before ?? null });
-  }
+  if (!calls.length) return;
+  const r = await call('inv.batch', { calls });
   await loadInv();
+  pushFlip(label, r);
+}
+/** An undo step that puts back the states an answer carries; what that replaces is the redo. */
+function pushFlip(label: string, r: any) {
+  let back = { items: r.before ?? [], manual: r.manual_before ?? [], boxes: r.boxes_before ?? [] };
   const flip = async () => {
-    const u = await call('inv.restore', { items, manual });
-    items = u.before;
-    manual = u.manual_before;
+    const u = await call('inv.restore', back);
+    back = { items: u.before, manual: u.manual_before, boxes: u.boxes_before };
   };
   pushUndo(label, flip, flip);
 }
@@ -525,6 +580,7 @@ export function loadInv(): Promise<void> {
   if (!app.status?.case) {
     inv.marks = {};
     inv.manual = [];
+    inv.boxes = {};
     inv.loaded = false;
     return Promise.resolve();
   }
@@ -536,6 +592,7 @@ export function loadInv(): Promise<void> {
       for (const x of r.marks) m[x.alert_id] = x;
       inv.marks = m;
       inv.manual = r.manual;
+      inv.boxes = Object.fromEntries((r.boxes ?? []).map((b: any) => [b.phase, b.note]));
       inv.rev = r.rev;
       inv.loaded = true;
     } catch (e) {
@@ -595,7 +652,7 @@ function applyPatch(scope: Scope, obj: Record<string, any>, patch: Record<string
 const FACTORY_PREFS = structuredClone($state.snapshot(prefs));
 const FACTORY_SHARED = structuredClone($state.snapshot(shared));
 /** Settings that "Default" resets (data such as history, saved searches and window positions stays). */
-const DEFAULT_GLOBAL_KEYS = ['theme', 'tz', 'phases', 'columns', 'exportOpts'];
+const DEFAULT_GLOBAL_KEYS = ['theme', 'tz', 'phases', 'columns', 'exportOpts', 'threats'];
 const DEFAULT_CASE_KEYS = ['range', 'search', 'selection', 'inv', 'pages'];
 
 /** Load both scopes from the server (start, case change, reconnect). */
@@ -648,6 +705,7 @@ async function onCaseChanged(dir: string) {
   } else {
     inv.marks = {};
     inv.manual = [];
+    inv.boxes = {};
     inv.loaded = false;
   }
   app.dataVersion++;

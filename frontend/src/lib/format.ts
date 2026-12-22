@@ -132,6 +132,21 @@ export function detailsText(s: unknown): string {
   }
   return v === null || v === undefined ? '' : String(v);
 }
+/**
+ * The malware name of an antivirus detection (Exploit:Script/IISNemes.A!gen), else ''. Hayabusa's Details call it
+ * Threat, the event itself "Threat Name".
+ */
+export function threatName(details: unknown, allFields?: unknown): string {
+  const pick = (v: unknown, keys: string[]): string => {
+    const o = typeof v === 'string' ? jsonOr<any>(v, null) : (v as any);
+    for (const k of keys) {
+      const t = typeof o?.[k] === 'string' ? o[k].trim() : '';
+      if (t && t !== '-' && t !== 'n/a') return t;
+    }
+    return '';
+  };
+  return pick(allFields, ['Threat Name', 'ThreatName']) || pick(details, ['Threat', 'ThreatName', 'Threat Name']);
+}
 export function clip(s: string, n: number) {
   return s && s.length > n ? s.slice(0, n) + '…' : s ?? '';
 }

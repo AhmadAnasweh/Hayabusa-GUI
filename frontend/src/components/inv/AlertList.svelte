@@ -5,8 +5,7 @@
   import { untrack } from 'svelte';
   import { app, prefs, shared, inv, discover, tzOffset, openWindow, toast } from '../../lib/state.svelte';
   import { alertMenu, mark } from '../../lib/marking';
-  import { fmtTs, fmtNum, sev, phaseColor, inkOn, verdictOf, SEV } from '../../lib/format';
-  import { quoteValue } from '../../lib/discover';
+  import { fmtTs, fmtNum, sev, phaseColor, inkOn, verdictOf, threatName, SEV } from '../../lib/format';
 
   const ROW = 32;
   const BLOCK = 200;
@@ -141,6 +140,14 @@
     e.dataTransfer.setData('text/plain', `${ids.length} detection(s)`);
     e.dataTransfer.effectAllowed = 'copy';
   }
+  /** Delete: the selected detections leave the timeline. */
+  function keys(e: KeyboardEvent) {
+    if (e.key !== 'Delete') return;
+    const ids = shared.selection.filter((id) => (inv.marks[id]?.on_timeline ?? 0) > 0);
+    if (!ids.length) return;
+    e.preventDefault();
+    mark(ids, { timeline: 'remove' }, ids.length === 1 ? 'Removed from the timeline' : `Removed ${ids.length} detections from the timeline`);
+  }
   async function addSelected() {
     if (!shared.selection.length) return toast('Select detections first (click, Ctrl+click, Shift+click)');
     await mark([...shared.selection], { timeline: 'add' }, `${shared.selection.length} detection(s) added to the timeline`);
@@ -172,7 +179,7 @@
     <div class="selbar small"><b>{shared.selection.length}</b> selected <button class="btn small primary" onclick={addSelected}>Add to timeline</button><button class="btn small ghost" onclick={() => (shared.selection = [])}>Clear</button><span class="mut">· right-click for phases and verdicts</span></div>
   {/if}
   {#if err}<div class="banner err small">{err}</div>{/if}
-  <div class="list" bind:this={scroller} onscroll={() => (scrollTop = scroller?.scrollTop ?? 0)} role="listbox" aria-label="Detections" aria-multiselectable="true" tabindex="0">
+  <div class="list" bind:this={scroller} onscroll={() => (scrollTop = scroller?.scrollTop ?? 0)} role="listbox" aria-label="Detections" aria-multiselectable="true" tabindex="0" onkeydown={keys}>
     <div style="height:{(total ?? 0) * ROW}px;position:relative">
       {#each visible as i (i)}
         {@const r = rows[i]}
@@ -187,7 +194,8 @@
             <span class="t mono">{fmtTs(r.ts, prefs.tz, false).slice(5, 19)}</span>
             <span class="lvl" style="background:{sev(r.LevelNum).color};color:{sev(r.LevelNum).text}">{sev(r.LevelNum).short}</span>
             <span class="h mono" title={r.Computer}>{r.Host}</span>
-            <span class="ti" title={r.RuleTitle}>{#if m?.phase}<span class="pb" style="background:{pc};color:{inkOn(pc)}">{m.phase}</span>{/if}{r.RuleTitle}</span>
+            {@const threat = prefs.threats ? threatName(r.Details, r.AllFieldInfo) : ''}
+            <span class="ti" title="{r.RuleTitle}{threat ? ` · ${threat}` : ''}">{#if m?.phase}<span class="pb" style="background:{pc};color:{inkOn(pc)}">{m.phase}</span>{/if}{#if threat}<span class="thr">{threat}</span> {/if}{r.RuleTitle}</span>
             <span class="mk">{#if m?.verdict}<span title={verdictOf(m.verdict)?.label}>{verdictOf(m.verdict)?.icon}</span>{/if}{#if m?.on_timeline}<span class="on" title="On the timeline">◆</span>{/if}</span>
           {:else}<span class="mut small">loading…</span>{/if}
         </div>
@@ -218,6 +226,7 @@
   .h { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--fg2); }
   .ti { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pb { font-size: 10px; font-weight: 700; border-radius: 3px; padding: 1px 5px; margin-right: 5px; }
+  .thr { color: var(--bad); font-weight: 600; }
   .mk { text-align: right; font-weight: 700; }
   .on { color: var(--accent); font-size: 10px; margin-left: 3px; }
   .foot { padding: 0 2px; }

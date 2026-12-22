@@ -25,7 +25,7 @@ const READ_ONLY = new Set([
   'fs.storage', 'pivot.search', 'pivot.events', 'pivot.suggest', 'alert.raw', 'rules.preview_dir', 'rules.case_report', 'net.topology', 'net.edge_detail', 'net.edge_events', 'devices.list',
   'device.detail', 'anomaly.dashboard', 'anomaly.get', 'alerts.feed', 'alerts.group_items', 'verify.event_links', 'verify.parity',
   'search.fields', 'search.field_stats', 'search.explain', 'search.histogram', 'intel.status', 'intel.list', 'intel.get', 'intel.settings_get',
-  'discover.status', 'discover.search', 'discover.ids', 'discover.field_stats', 'discover.values', 'discover.fields', 'discover.validate',
+  'discover.status', 'discover.search', 'discover.column', 'discover.ids', 'discover.field_stats', 'discover.values', 'discover.fields', 'discover.validate',
   'discover.get', 'discover.get_many', 'discover.surrounding', 'inv.list', 'inv.timeline', 'inv.export', 'ui.get', 'app.info', 'case.import_report',
 ]);
 /** Changes that do not alter what the data pages show (no need to drop their cached answers). */
@@ -104,7 +104,26 @@ export async function call<T = any>(method: string, params: unknown = null): Pro
   }
 }
 
+/**
+ * Reads an antivirus blocked are not sent again by themselves for a while: opening the same page once more would only
+ * raise the same alert once more. "Try again" (the header's antivirus chip) or a few minutes lift it. What is sent and
+ * how never changes: the antivirus still sees everything it asks to see.
+ */
+const heldBack = new Map<string, number>();
+const HOLD_MS = 5 * 60_000;
+/** small answers the app cannot run without: always asked again */
+const NEVER_HELD = new Set(['status', 'progress', 'ui.get', 'app.info', 'inv.list', 'discover.status']);
+export function retryBlocked() {
+  heldBack.clear();
+}
+
 async function transport<T>(method: string, params: unknown, keepalive = false): Promise<T> {
+  const holdKey = heldBack.size && READ_ONLY.has(method) ? `${method}|${JSON.stringify(params ?? null)}` : '';
+  if (holdKey) {
+    const until = heldBack.get(holdKey);
+    if (until && Date.now() < until) throw new ApiError(BLOCKED_MSG, 'blocked');
+    if (until) heldBack.delete(holdKey);
+  }
   let r: Response;
   try {
     r = await fetch(`/api/${method}`, {
@@ -124,6 +143,7 @@ async function transport<T>(method: string, params: unknown, keepalive = false):
   const ct = r.headers.get('content-type') ?? '';
   if (r.status === 499 || (!ct.includes('application/json') && ct.includes('text/html'))) {
     blockedByAntivirus(method);
+    if (READ_ONLY.has(method) && !NEVER_HELD.has(method)) heldBack.set(`${method}|${JSON.stringify(params ?? null)}`, Date.now() + HOLD_MS);
     throw new ApiError(BLOCKED_MSG, 'blocked');
   }
   const j = await r.json().catch(() => ({ error: r.statusText }));

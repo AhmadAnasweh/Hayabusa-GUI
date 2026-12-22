@@ -192,6 +192,9 @@
           <span>last {fmtTs(g.last_ts, prefs.tz, false)} <span class="mut">({ago(g.last_ts)})</span></span>
           {#if g.channel}<span class="mut">{g.channel} {g.event_id ?? ''}</span>{/if}
         </div>
+        {#if prefs.threats && g.threats?.length}
+          <div class="small threats" title="Threat names the antivirus reported"><span class="mut">Threat:</span> {#each g.threats as t}<b>{t.threat}</b>{#if t.n > 1}<span class="mut"> ×{fmtNum(t.n)}</span>{/if}{' '}{/each}</div>
+        {/if}
         {#if files(g).length}
           <div class="small"><span class="mut">File:</span> {#each files(g).slice(0, 3) as f}<span class="mono file" title={f}>{fileName(f)}</span>{/each}{#if files(g).length > 3}<span class="mut"> +{files(g).length - 3} more</span>{/if}</div>
         {/if}
@@ -233,6 +236,7 @@
 </div>
 
 <style>
+  .threats b { color: var(--bad); margin-right: 2px; }
   /* as a page: header and filters stay, the list of alert groups scrolls */
   .page { height: 100%; min-height: 0; }
   .page > * { flex: none; }

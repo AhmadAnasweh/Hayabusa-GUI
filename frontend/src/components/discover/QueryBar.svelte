@@ -85,8 +85,9 @@
   // every completion request has a number: one that answers after Escape, Enter or newer typing is dropped (a late
   // value lookup used to reopen the list after Escape, and Enter then inserted a value instead of searching)
   let acSeq = 0;
+  let quiet = false;
   async function complete() {
-    if (!ta) return;
+    if (!ta || quiet) return;
     const my = ++acSeq;
     const cur = ta.selectionStart ?? draft.length;
     ctx = completionContext(draft, cur, shared.search.lang);
@@ -175,10 +176,20 @@
     }
   }
   function applySuggestion(q: string) {
+    // the fix is the whole query: the keyboard goes back to the bar without the suggestion list, so Enter searches
+    // (a lookup still on its way, or one started by the focus, used to open the list and Enter then inserted a value)
     draft = q;
     problem = null;
+    tick().then(() => {
+      quiet = true;
+      ta?.focus();
+      quiet = false;
+      ta?.setSelectionRange(q.length, q.length);
+      acSeq++;
+      sugg = [];
+      sync();
+    });
     validate();
-    tick().then(sync);
   }
   function setLang(l: 'kql' | 'lucene') {
     shared.search.lang = l;
@@ -227,7 +238,7 @@
         onkeydown={key}
         onscroll={sync}
         onfocus={() => { focused = true; complete(); }}
-        onblur={() => setTimeout(() => { focused = false; sugg = []; }, 150)}
+        onblur={() => setTimeout(() => { if (document.activeElement === ta) return; focused = false; sugg = []; }, 150)}
         onclick={complete}
       ></textarea>
       {#if sugg.length}

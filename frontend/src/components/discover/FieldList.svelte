@@ -3,7 +3,7 @@
   // (what you use most) and Available. Click a field for its top 5 values in the current result (with + / - to
   // filter for or against a value), add it as a column, or filter on "has a value".
   import { untrack } from 'svelte';
-  import { prefs, shared, discover, bumpPopular } from '../../lib/state.svelte';
+  import { prefs, shared, discover, bumpPopular, showMenu, copyColumnItems } from '../../lib/state.svelte';
   import type { Pill } from '../../lib/state.svelte';
   import { TYPE_ICON, CORE_ORDER } from '../../lib/discover';
   import type { Field } from '../../lib/discover';
@@ -108,6 +108,7 @@
           <div class="row" style="margin-top:4px">
             <button class="btn small" onclick={() => ontoggle(f.name)}>{columns.includes(f.name) ? 'Remove column' : 'Add as column'}</button>
             {#if f.type !== 'date'}<button class="btn small ghost" onclick={() => exists(f.name)} title="Only results where {f.name} has a value">Filter: exists</button>{/if}
+            <button class="btn small ghost" onclick={(e) => showMenu(e, copyColumnItems($state.snapshot(request), f.name, total), f.name)} title="Copy the values of {f.name} from every result">Copy values…</button>
           </div>
         {/if}
       </div>
