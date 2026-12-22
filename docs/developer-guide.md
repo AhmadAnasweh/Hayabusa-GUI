@@ -39,6 +39,10 @@ proxies /api to 127.0.0.1:8765).
 
 ## Tests
 
+* `tests\e2e\run.ps1`: the end-to-end tests of the web app (Playwright, real mouse and keyboard, Chrome and Edge)
+  against `dist\Hayabusa-GUI.exe`; `-Spec`, `-Project`, `-Grep`, `-Headless` narrow it down. `tests\e2e\run-parallel.ps1`
+  runs two halves at once, each with its own instance (the clipboard specs must stay in one half). While working on the
+  UI, `$env:HG_LAUNCHER='target\debug\soc-app.exe'` tests a debug build (`cargo build -p soc-app`, about 20 s).
 * `cargo test -p soc-core`: unit tests (row parsing, rule-config injection, IOC rule rendering, field
   extraction, cross-host links and skew).
 * `tests\run-all.ps1`: the full cycle. Build, ingest every dataset, `tests/detection/verify-parity.ps1`
@@ -61,8 +65,16 @@ proxies /api to 127.0.0.1:8765).
   58 API methods on two cases of the same evidence (for example built by two versions) and reports any
   difference besides paths and timings.
 
+## The demo GIF
+
+`node scripts\demo\record.cjs` drives the real application on the public sample logs and saves one picture per frame;
+`python scripts\demo\make_gif.py` (Pillow) turns them into `docs\media\hayabusa-gui.gif`. Record it again when the
+pages it shows change.
+
 ## Adding things
 
+* **A new timeline template**: a layout function in `frontend/src/lib/timeline.ts` (entries in, positioned shapes out)
+  and its line in `TEMPLATES`; give every entry item a `hit` box. `timeline-editing.spec` checks all templates.
 * **A new API method**: add it to `crates/core/src/api.rs::dispatch`. Both transports get it automatically.
 * **A new entity or edge from an event ID**: `crates/core/src/extract.rs::extract`. Keep it to field
   mapping; never decide maliciousness there.

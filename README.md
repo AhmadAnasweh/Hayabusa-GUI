@@ -1,5 +1,18 @@
 # Hayabusa GUI
 
+**From a folder of Windows event logs to a finished attack timeline, in one program.**
+
+![Hayabusa GUI in one minute: start it, analyse a folder of event logs, search like in Kibana, mark detections, edit the attack timeline, export it](docs/media/hayabusa-gui.gif)
+
+1. **Start**: [download the zip](https://github.com/AhmadAnasweh/Hayabusa-GUI/releases/latest), unzip, double-click
+   `Hayabusa-GUI.exe`. It opens in your browser and runs on your PC only.
+2. **Analyse**: name the case, choose the folder with the `.evtx` files, start. Hayabusa does the detection.
+3. **Search**: every detection with KQL or Lucene, like Kibana Discover.
+4. **Mark**: right-click a detection, choose its attack phase.
+5. **Look**: drag over the detection timeline to see what happened in that period.
+6. **Build**: the Hayabusa Timeline builds itself from what you marked. Select, move, delete, write notes, pick a template.
+7. **Export**: your timeline for the report, or the full details of every alert.
+
 An unofficial investigation front end for [Hayabusa](https://github.com/Yamato-Security/hayabusa) (Yamato
 Security). A single Windows executable for SOC analysts and DFIR investigators: it runs Hayabusa 4.4.0 over EVTX
 logs from many endpoints and turns the results into timelines, an alert channel, network topologies, per-device
@@ -32,7 +45,7 @@ threat-intel lookup; only public IP addresses are sent, and API keys are stored 
   WinLibs MinGW, Node; `-SkipBundle` reuses the Hayabusa bundle)
 * Docs: [architecture](docs/architecture.md) · [user guide](docs/user-guide.md) ·
   [developer guide](docs/developer-guide.md) · [known limitations](docs/known-limitations.md) ·
-  [2.0 test report](reports/TEST_REPORT.md) · [1.x test report](docs/test-report.md) ·
+  [test report](reports/TEST_REPORT.md) · [1.x test report](docs/test-report.md) ·
   [Hayabusa findings](docs/hayabusa-findings.md) · [Defender log](docs/defender-log.md)
 
 ## 2.0: a local web app
@@ -62,18 +75,21 @@ links, and the log keeps only method names and timings. Tabs of a previous start
 * **Search**: Kibana Discover over every Hayabusa detection: KQL or Lucene with colouring, autocomplete of fields,
   operators and real values, inline errors with "did you mean", history, saved searches, presets; field list with top
   values; filter pills (include / exclude, pin, disable, edit); a histogram (click or drag to set the time range);
-  a virtual results table (columns add / remove / reorder / resize, sorting, Table / JSON rows, surrounding events),
-  CSV / JSONL export.
+  a virtual results table (columns add / remove / reorder / resize / fit to the data, sorting, Table / JSON rows,
+  surrounding events), copy a whole column (all, unique, with counts), CSV / JSONL export.
 * **Hayabusa Timeline**: the alert list on the left, a timeline graphic on the right that builds itself from what you
   mark: re-sorts and re-flows (animated) when an earlier event is added, phase boxes ordered by their first event;
-  vertical, horizontal and boxed layouts; free-text entries, pinning, same-time ordering, grouping repeats; **Copy
-  image** (PNG at 2x, pastes into Word), PNG / SVG / Word / Markdown, light / dark, UTC / local, redaction of hosts,
-  IPs and users; investigation JSON export / import.
+  eight templates (vertical, horizontal, boxes, two sides, kill chain, by host, table, story); select many entries with
+  the mouse and delete or move them together, notes on entries and phase boxes, free-text entries, undo / redo;
+  **Copy image** (PNG at 2x, pastes into Word) and two export versions: **My timeline** (times, phases, notes) and
+  **Full details** (plus everything about every alert) as Word, HTML, CSV, Markdown, PNG, SVG; redaction of hosts,
+  IPs and users.
 * **Marking everywhere**: right-click a detection on any page: phase (13 ATT&CK-style phases + your own, each with a
   colour), verdict, add to the timeline, note, pivots (same computer / user / rule, ±5 minutes), suggestions from
   MitreTactics that are never applied without your click; undo / redo (Ctrl+Z / Ctrl+Y).
 * **Detection timeline** (rebuilt): drag selects a time range (also inside the current one), edges resize, the top
-  band moves it, presets and start / end inputs, every host lane reachable, tooltips that stay on screen.
+  band moves it, presets and start / end inputs, every host lane reachable, tooltips that stay on screen; the
+  detections of the selected range are listed below it.
 * **Open in new window** on any page or panel; all windows stay in sync and remember their size and position.
 * **Import Hayabusa results** (Cases page): csv-timeline or json-timeline output of any profile as a new case.
 

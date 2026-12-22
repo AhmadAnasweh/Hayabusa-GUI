@@ -138,8 +138,9 @@
 * **Antivirus web scanning.** Products that inspect web traffic (seen with Kaspersky Premium's web protection) also
   scan the browser's connection to 127.0.0.1 and may replace an answer that contains detection data (Mimikatz command
   lines, encoded PowerShell) with their own block page (HTTP 499). Hayabusa GUI says so in the header (**⚠ Antivirus
-  blocked N answers**) and never retries or disguises the data; the page then shows partial results. The fix is an
-  exclusion for Hayabusa GUI / `http://127.0.0.1` in that product, which is the administrator's decision.
+  blocked N answers**), does not repeat the blocked request for five minutes (or until **Try again**), and never disguises
+  the data; the page then shows partial results. The fix is on the antivirus side (trust the program for 127.0.0.1), which
+  is the administrator's decision; Hayabusa GUI cannot and does not try to get around it.
 * **No drag-and-drop of evidence.** A browser page does not learn where a dropped file lives, and the analysis must
   read the original file in place (read-only, hashed). Paths are typed / pasted or chosen with the built-in browser
   of folders.
@@ -153,6 +154,13 @@
 * **Copy image** needs a browser with the asynchronous Clipboard API for images (Chrome / Edge 76+, Firefox 127+,
   Safari 13.1+). The test machine had no Microsoft Word: pasting was verified through the Windows clipboard (the PNG
   that Word receives) and the saved pictures, not inside Word itself.
+* **Copy the data** of a column reads up to 200,000 results for event fields (Hayabusa's own columns: every result) and
+  copies up to 64 MB; the message says when only a part was read. The menu is on the detections view; the raw events view
+  has its own table without it.
+* **Threat names** come from Microsoft Defender's events (`Threat` in Hayabusa's details, `Threat Name` in the event).
+  Other antivirus products write other fields; those stay visible in the details.
+* **Full details exports** of very large timelines (thousands of entries) make very large Word files; the CSV is the
+  better choice there.
 * **Filter lists of the Hayabusa Timeline** offer up to 5,000 computers, tactics and rules (most frequent first);
   type any other value in the alert list's search box (`RuleTitle:"…"`).
 * **At most 200,000 detections per marking action** ("Select all", "Mark all results…", marking an Alerts group):

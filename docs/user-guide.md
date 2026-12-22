@@ -19,8 +19,13 @@ droppers). Microsoft Defender may quarantine files in the case folder or in
 `%LOCALAPPDATA%\soc-tool\hayabusa-…`. On an analysis workstation, keep cases in a folder excluded from
 real-time scanning, as your organisation's policy allows. Antivirus products that scan web traffic (for example
 Kaspersky's web protection) also inspect the browser's connection to Hayabusa GUI on this computer and may block
-answers that contain detection data: the header then shows **⚠ Antivirus blocked N answers**. Nothing is changed when
-that happens; ask your administrator to exclude Hayabusa GUI / `http://127.0.0.1` from web traffic scanning.
+answers that contain detection data: the header then shows **⚠ Antivirus blocked N answers**. Hayabusa GUI does not send
+a blocked request again for five minutes, so the same page does not raise the same alert over and over; click the
+message and **Try again** when the antivirus lets it through. It never disguises the data: evidence of an attack looks
+like an attack, and an antivirus is right to notice it. What helps, from the least to the most: turn off the antivirus
+product's *notifications* for these events (protection stays on); let the vendor check the program as a false
+positive; mark `Hayabusa-GUI.exe` as trusted for traffic to 127.0.0.1 only; keep cases in a folder that is not scanned;
+or work in an analysis virtual machine, which is the usual practice in incident response.
 
 ## Start
 
@@ -113,6 +118,10 @@ Timeline and its alert list, Indicator search …). With several detections sele
 * **Pivot**: the same computer, the same user, ±5 minutes around it (all hosts, or the same computer), the same rule,
   all on the Search page. **Surrounding events**: the detections just before and after it.
 * **Open details**, **Copy** (rule title, computer, the detection as JSON).
+
+**Antivirus detections** (Microsoft Defender events) show the exact **threat name**, for example
+`Exploit:Script/IISNemes.A!gen`, next to the rule title in every list, in the details panel and on the Hayabusa Timeline.
+The **threat names** check box above the timeline switches this off and on everywhere.
 
 Marked detections show their phase colour (a bar at the left of the row and a badge before the rule title) and their
 verdict on every page.
@@ -238,19 +247,41 @@ the graphic to add it; right-click for the marking menu. **Right half**: the tim
 marked or added. It arranges itself: an earlier event marked later moves to its place, the time span grows, phase
 boxes re-order by their first event, and every change animates. You never sort anything by hand.
 
-* **Layouts**: **Vertical** (dots on a line, time on the left, label on the right), **Horizontal**, **Boxes** (one card
-  per phase, in order, each with its events). **Even** spacing or **By time** (with "… 12 days later" gap markers).
-* **Entries**: right-click to rename (label), change the phase or verdict, add a note, edit a free-text entry's time
-  and host, open the evidence (rule, raw event, Hayabusa's line) or the surrounding events, unpin, remove. Double-click
-  to rename. **+ Entry** adds a free-text entry (phishing mail received, user interview …) with or without a time.
-* **Manual order**: drag an entry among entries at the same second to change their order; drag it anywhere else to
-  **pin** it there (it keeps that place instead of its time; right-click → *Unpin* to go back). **group repeats**
-  collapses repeated detections (same rule, host and phase in a row) into one entry.
+* **Templates** (the row of small pictures): **Vertical** (dots on a line, time on the left, label on the right),
+  **Horizontal** (cards above and below a line), **Boxes** (one box per phase, in the order they happened), **Two
+  sides** (events left and right of a line), **Kill chain** (phases as arrows in kill-chain order, events below),
+  **By host** (one row per computer, arrows where the attack moves on), **Table** (a report table) and **Story**
+  (numbered cards with room for notes). Vertical, Horizontal and By host can be spaced **Even** or **By time**.
+* **Select several entries**: hold the mouse on an empty place and pull a box over them, or hold Shift (or switch on
+  **⬚ Select**) to start anywhere, also on an entry. Ctrl+click adds or takes away one, Shift+click selects up to there,
+  Ctrl+A selects all. The bar at the bottom, the right-click menu and the keys act on all of them:
+  **Delete** takes them off the timeline (free-text entries are deleted), **Phase ▾** moves them to a phase, **Note…**
+  writes a note, **↑ ↓** (Alt+↑ / Alt+↓) moves them one place earlier or later.
+* **Move**: drag an entry, or one of the selected ones to move them all together. In Boxes and Kill chain, dropping them
+  on another phase changes their phase. Elsewhere they are **pinned** where you drop them (they keep that place instead
+  of their time; dropped back at their own time, or with right-click → *Unpin*, the pin goes away). Among entries of the
+  same second the order changes without a pin.
+* **Ctrl+Z / Ctrl+Y** undo and redo every change, each as one step, on any keyboard layout.
+* **Notes**: right-click → **Add note…** on an entry; in Boxes and Kill chain also on a phase box (click its header, then
+  **Note…**, or double-click it). Line breaks are kept.
+* **Entries**: right-click to rename (label), change the phase or verdict, edit a free-text entry's time and host, open
+  the evidence (rule, raw event, Hayabusa's line) or the surrounding events. Double-click to rename. **+ Entry** adds a
+  free-text entry (phishing mail received, user interview …) with or without a time. **group repeats** collapses
+  repeated detections (same rule, host and phase in a row) into one entry.
+* **Reset** empties the whole timeline after a short question. The detections keep their phases, verdicts and notes unless
+  you tick *also clear*. Ctrl+Z brings everything back.
+* **☀ / ☾** at the top right: the colours of the timeline picture; one press switches, the next switches back.
 * **Export**: **Copy image** puts a PNG (2× for sharp printing) on the clipboard: paste it into Word with Ctrl+V.
-  **Export ▾**: Save PNG, Save SVG, Word document (image + table), Markdown table, and the investigation as JSON
-  (marks, notes, entries; import it into another case of the same evidence). Options: light / dark image, UTC / local
-  time, width, hostnames on / off, notes on / off, a title, and **redact** (hostnames, IP addresses and user names
-  become stable pseudonyms in the image and every export).
+  **Export…** offers two versions side by side:
+  * **My timeline**: what you built: times, phases, titles and notes, without alert data. Image, Word (image + table),
+    PNG, SVG, Markdown.
+  * **Full details**: the same timeline and notes, then everything about every alert: rule, threat name, severity,
+    computer, channel, event and record ID, ATT&CK, Hayabusa's details, all event fields, and the evidence (log file,
+    rule file, SHA-256 of Hayabusa's line). Copy, Word, HTML, CSV, Markdown.
+
+  Both use the chosen template, UTC / local time, hostnames, title and **redact** (hostnames, IP addresses, user names and
+  account SIDs become stable pseudonyms in the image and every export; the log file is given without its folders).
+  **Investigation file** saves marks, notes and entries as JSON to load into another case of the same evidence.
 
 ### Detection timeline [6]
 One row per host (or per user). Markers are detections, coloured by severity (all levels by default). Grey diamonds
@@ -263,9 +294,14 @@ Dashed purple lines between rows are analyst-view links. The strip at the top sh
 * **Wheel** scrolls the host lanes (every host is reachable; the axis stays on top). **Wheel on the axis** or
   **Ctrl+wheel** zooms (also a touchpad pinch); **＋ / －** and the keys **+ - ← →** zoom and pan; **Shift+drag** or the
   middle button pans. **Esc** cancels a drag.
-* When too many markers fit in one pixel they are shown as squares that count every detection of their period; click
-  one to list them on the Search page, or zoom in for single markers. Hover anything for details (a crosshair shows the
-  time under the mouse); click to open; right-click to mark.
+* When too many markers fit in one pixel they are shown as squares that count every detection of their period; zoom in
+  for single markers. Hover anything for details (a crosshair shows the time under the mouse); click to open;
+  right-click to mark.
+* **The list below** holds the detections of the selected range (of the visible period when no range is selected), with
+  the timeline's rules and minimum severity. Click a **square**, a **host name** or overlapping markers to list only
+  those (**✕** goes back). Click a column title to sort, right-click it to copy its values; click a row for its
+  details, right-click it to mark; **Open in Search** continues there. Drag the divider to give the list more room, or
+  switch it off with **list below**. The **Custom Sigma timeline** [7] has the same list for its own detections.
 
 ### Entity graph (Network topology → Entity graph)
 Nodes: ▢ host · ◇ IP address · ◯ user · ⬡ logon session · ▭ process. A node's border colour is the highest
@@ -305,7 +341,10 @@ A Kibana Discover over every Hayabusa detection of the case (**Hayabusa detectio
 * **Fields** (left): selected, popular and available fields with type icons; click one for its top 5 values with
   percentages and **⊕ / ⊖** to filter for / against a value, **Add as column**, **Filter: exists**.
 * **Results**: virtual (scrolls through hundreds of thousands of rows). Click a column header to sort, drag headers
-  to reorder, drag their edge to resize, ⋮ or right-click for more (remove, move, reset width). **▸** (or Enter on a
+  to reorder, drag the line right of a column to resize it or **double-click it to make the column as wide as its data**.
+  ⋮ (or right-click) has more: **Copy the data** copies the values of that column from *every* result, not only the rows on
+  screen: all of them in order, each value once, or each value with its count (tab-separated, for Excel); fit, move,
+  remove. For a field that is not a column, open it in the field list and use **Copy values…**. **▸** (or Enter on a
   row) expands it: **Table** of every field with ⊕ ⊖ ▦ ∃ ⧉ (filter for / against, column, exists, copy), **JSON**,
   **Surrounding events**, **Open details**. Matches are highlighted. **Export ▾**: CSV (the shown columns, Hayabusa
   style) or JSON Lines (every field) of the whole result.
@@ -413,5 +452,6 @@ low (blue), informational (grey).
 `1` Cases · `2` Alerts · `3` Attack summary · `4` Search · `5` Hayabusa Timeline · `6` Detection timeline ·
 `7` Custom Sigma timeline · `8` Devices · `9` Network topology · `0` Process tree · `I` Indicator search ·
 `Y` Anomaly dashboard · `V` Threat intel · `N` Annotations · `E` Export · `/` type a search · `T` theme ·
-`U` time zone · `Ctrl`+`Z` / `Ctrl`+`Y` undo / redo · `Esc` close the menu, dialog or panel, then clear the selection ·
+`U` time zone · `Ctrl`+`Z` / `Ctrl`+`Y` undo / redo · on the Hayabusa Timeline `Delete` remove the selected entries,
+`Ctrl`+`A` select all, `Alt`+`↑` / `↓` move them, `F2` rename · `Esc` close the menu, dialog or panel, then clear the selection ·
 `Ctrl`+click a page: open it in a new window · right-click a detection: mark it · `?` list of shortcuts.
