@@ -24,8 +24,12 @@ CREATE TABLE IF NOT EXISTS inv_manual (
   id INTEGER PRIMARY KEY, ts INTEGER, title TEXT NOT NULL, host TEXT, phase TEXT, note TEXT,
   pin REAL, tie REAL, grp TEXT, created TEXT NOT NULL, updated TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS inv_boxes (phase TEXT PRIMARY KEY, note TEXT NOT NULL, updated TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS inv_log (id INTEGER PRIMARY KEY, at TEXT NOT NULL, op TEXT NOT NULL, detail TEXT);
 "#;
+
+/// The box of the entries without a phase (its note is stored under this name).
+pub const NO_PHASE: &str = "(no phase)";
 
 pub const VERDICTS: &[&str] = &["malicious", "suspicious", "benign", "false positive"];
 
@@ -112,6 +116,15 @@ fn norm_phase(v: &Value) -> Option<Option<String>> {
 ///   timeline ("add" | "remove"), label, pin (number or null), tie (number or null), grp (string or null).
 /// Returns the new revision and every changed detection's state before the change (for undo).
 pub fn mark(c: &Connection, p: &Value) -> Result<Value> {
+    let tx = c.unchecked_transaction()?;
+    let (before, changed) = mark_in(&tx, p)?;
+    let r = bump(&tx)?;
+    tx.commit()?;
+    Ok(json!({"rev": r, "before": before, "changed": changed}))
+}
+
+/// `mark` inside the caller's transaction: the states before the change, and how many detections it covered.
+fn mark_in(tx: &Connection, p: &Value) -> Result<(Vec<Value>, usize)> {
     let ids: Vec<i64> = p.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
     if ids.is_empty() {
         bail!("no detections given");
@@ -141,7 +154,6 @@ pub fn mark(c: &Connection, p: &Value) -> Result<Value> {
     };
     let timeline = p.get("timeline").and_then(Value::as_str);
     let now = crate::util::now_iso();
-    let tx = c.unchecked_transaction()?;
     let mut before = Vec::with_capacity(ids.len().min(10_000));
     {
         let exists: std::collections::HashSet<i64> = {
@@ -159,7 +171,7 @@ pub fn mark(c: &Connection, p: &Value) -> Result<Value> {
             if !exists.contains(id) {
                 continue;
             }
-            let prev = mark_row(&tx, *id)?;
+            let prev = mark_row(tx, *id)?;
             if before.len() < 10_000 {
                 before.push(json!({"alert_id": id, "state": prev}));
             }
@@ -234,16 +246,118 @@ pub fn mark(c: &Connection, p: &Value) -> Result<Value> {
         o.insert("count".into(), json!(ids.len()));
         o.insert("first_ids".into(), json!(ids.iter().take(20).collect::<Vec<_>>()));
     }
-    log(&tx, "mark", &detail)?;
-    let r = bump(&tx)?;
-    tx.commit()?;
-    Ok(json!({"rev": r, "before": before, "changed": ids.len()}))
+    log(tx, "mark", &detail)?;
+    Ok((before, ids.len()))
 }
 
-/// Put marks back exactly as they were (undo / redo): `items` = [{alert_id, state: {...} | null}].
+/// Several changes as one: all of them or none, one revision, one undo step (moving or deleting many timeline
+/// entries together). `calls` = [{method: "inv.mark" | "inv.manual_set" | "inv.manual_delete", params}].
+/// Returns what `restore` needs to undo everything.
+pub fn batch(c: &Connection, p: &Value) -> Result<Value> {
+    let calls = p.get("calls").and_then(Value::as_array).cloned().unwrap_or_default();
+    if calls.is_empty() {
+        bail!("no changes given");
+    }
+    let tx = c.unchecked_transaction()?;
+    let (mut before, mut manual_before) = (Vec::new(), Vec::new());
+    // an entry changed twice in one batch goes back to its state before the first change
+    let (mut seen, mut seen_manual) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+    for call in &calls {
+        let params = call.get("params").unwrap_or(&Value::Null);
+        match call.get("method").and_then(Value::as_str).unwrap_or("") {
+            "inv.mark" => {
+                for b in mark_in(&tx, params)?.0 {
+                    if seen.insert(b["alert_id"].as_i64()) {
+                        before.push(b);
+                    }
+                }
+            }
+            "inv.manual_set" => {
+                let (id, prev) = manual_set_in(&tx, params)?;
+                if seen_manual.insert(id) {
+                    manual_before.push(json!({"id": id, "state": prev}));
+                }
+            }
+            "inv.manual_delete" => {
+                let id = params.get("id").and_then(Value::as_i64).ok_or_else(|| anyhow!("missing id"))?;
+                let prev = manual_delete_in(&tx, id)?;
+                if seen_manual.insert(id) {
+                    manual_before.push(json!({"id": id, "state": prev}));
+                }
+            }
+            other => bail!("not possible in a batch: {other}"),
+        }
+    }
+    let r = bump(&tx)?;
+    tx.commit()?;
+    Ok(json!({"rev": r, "before": before, "manual_before": manual_before}))
+}
+
+/// Empty the timeline: every detection comes off it (with its label, place and group), the free-text entries and the
+/// box notes are deleted. Phases, verdicts and notes of the detections stay unless `clear_marks` is true.
+/// Returns what `restore` needs to put everything back.
+pub fn reset(c: &Connection, p: &Value) -> Result<Value> {
+    let clear = p.get("clear_marks").and_then(Value::as_bool).unwrap_or(false);
+    let now = crate::util::now_iso();
+    let tx = c.unchecked_transaction()?;
+    let state = |v: Value, key: &str| json!({key: v[key].clone(), "state": v});
+    let before: Vec<Value> = query_json(&tx, "SELECT alert_id, phase, verdict, note, on_timeline, label, pin, tie, grp FROM inv_marks WHERE on_timeline > 0", &[])?.into_iter().map(|v| state(v, "alert_id")).collect();
+    let manual_before: Vec<Value> = query_json(&tx, "SELECT id, ts, title, host, phase, note, pin, tie, grp, created FROM inv_manual ORDER BY id", &[])?.into_iter().map(|v| state(v, "id")).collect();
+    let boxes_before = query_json(&tx, "SELECT phase, note FROM inv_boxes ORDER BY phase", &[])?;
+    if clear {
+        tx.execute("DELETE FROM inv_marks WHERE on_timeline > 0", [])?;
+    } else {
+        tx.execute("UPDATE inv_marks SET on_timeline = 0, label = NULL, pin = NULL, tie = NULL, grp = NULL, updated = ?1 WHERE on_timeline > 0", [&now])?;
+        tx.execute("DELETE FROM inv_marks WHERE on_timeline = 0 AND phase IS NULL AND verdict IS NULL AND note IS NULL AND label IS NULL AND grp IS NULL", [])?;
+    }
+    tx.execute("DELETE FROM inv_manual", [])?;
+    tx.execute("DELETE FROM inv_boxes", [])?;
+    log(&tx, "reset", &json!({"detections": before.len(), "manual": manual_before.len(), "boxes": boxes_before.len(), "clear_marks": clear}))?;
+    let r = bump(&tx)?;
+    tx.commit()?;
+    Ok(json!({"rev": r, "before": before, "manual_before": manual_before, "boxes_before": boxes_before}))
+}
+
+fn box_note_in(tx: &Connection, phase: &str, note: Option<&str>) -> Result<Value> {
+    let prev: Option<String> = tx.query_row("SELECT note FROM inv_boxes WHERE phase = ?1", [phase], |r| r.get(0)).optional()?;
+    match note.filter(|n| !n.trim().is_empty()) {
+        Some(n) => tx.execute("INSERT OR REPLACE INTO inv_boxes(phase, note, updated) VALUES (?1, ?2, ?3)", params![phase, n, crate::util::now_iso()])?,
+        None => tx.execute("DELETE FROM inv_boxes WHERE phase = ?1", [phase])?,
+    };
+    Ok(json!({"phase": phase, "note": prev}))
+}
+
+/// The note of a phase box on the timeline (empty or null removes it).
+pub fn box_note(c: &Connection, p: &Value) -> Result<Value> {
+    let phase = p.get("phase").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| anyhow!("missing phase"))?;
+    let tx = c.unchecked_transaction()?;
+    let before = box_note_in(&tx, phase, p.get("note").and_then(Value::as_str))?;
+    log(&tx, "box_note", &json!({"phase": phase}))?;
+    let r = bump(&tx)?;
+    tx.commit()?;
+    Ok(json!({"rev": r, "boxes_before": [before]}))
+}
+
+fn boxes(c: &Connection) -> Result<Value> {
+    Ok(json!(query_json(c, "SELECT phase, note FROM inv_boxes ORDER BY phase", &[])?))
+}
+
+/// The malware name an antivirus detection carries ("Exploit:Script/IISNemes.A!gen"): Hayabusa's Details call it
+/// Threat (Microsoft Defender 1116), the event itself "Threat Name" (1006, 1015, 1117 ...).
+pub fn threat_name(details: Option<&str>, all_fields: Option<&str>) -> Option<String> {
+    let find = |s: Option<&str>, keys: &[&str]| -> Option<String> {
+        let v: Value = serde_json::from_str(s?).ok()?;
+        keys.iter().filter_map(|k| v.get(k)).find_map(|x| x.as_str().map(str::trim).filter(|t| !t.is_empty() && *t != "-" && *t != "n/a").map(String::from))
+    };
+    find(all_fields, &["Threat Name", "ThreatName"]).or_else(|| find(details, &["Threat", "ThreatName", "Threat Name"]))
+}
+
+/// Put marks back exactly as they were (undo / redo): `items` = [{alert_id, state: {...} | null}], `manual` =
+/// [{id, state}], `boxes` = [{phase, note | null}].
 pub fn restore(c: &Connection, p: &Value) -> Result<Value> {
     let items = p.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
     let manual = p.get("manual").and_then(Value::as_array).cloned().unwrap_or_default();
+    let box_notes = p.get("boxes").and_then(Value::as_array).cloned().unwrap_or_default();
     let now = crate::util::now_iso();
     let tx = c.unchecked_transaction()?;
     let mut before = Vec::new();
@@ -278,10 +392,15 @@ pub fn restore(c: &Connection, p: &Value) -> Result<Value> {
             }
         }
     }
-    log(&tx, "restore", &json!({"marks": items.len(), "manual": manual.len()}))?;
+    let mut boxes_before = Vec::new();
+    for b in &box_notes {
+        let Some(phase) = b["phase"].as_str() else { continue };
+        boxes_before.push(box_note_in(&tx, phase, b["note"].as_str())?);
+    }
+    log(&tx, "restore", &json!({"marks": items.len(), "manual": manual.len(), "boxes": box_notes.len()}))?;
     let r = bump(&tx)?;
     tx.commit()?;
-    Ok(json!({"rev": r, "before": before, "manual_before": manual_before}))
+    Ok(json!({"rev": r, "before": before, "manual_before": manual_before, "boxes_before": boxes_before}))
 }
 
 fn manual_row(c: &Connection, id: i64) -> Result<Option<Value>> {
@@ -290,11 +409,18 @@ fn manual_row(c: &Connection, id: i64) -> Result<Option<Value>> {
 
 /// Add or change a free-text timeline entry (`id` absent = new). `ts` may be null (an undated note).
 pub fn manual_set(c: &Connection, p: &Value) -> Result<Value> {
-    let now = crate::util::now_iso();
     let tx = c.unchecked_transaction()?;
+    let (id, before) = manual_set_in(&tx, p)?;
+    let r = bump(&tx)?;
+    tx.commit()?;
+    Ok(json!({"rev": r, "id": id, "before": before}))
+}
+
+fn manual_set_in(tx: &Connection, p: &Value) -> Result<(i64, Option<Value>)> {
+    let now = crate::util::now_iso();
     let (id, before) = match p.get("id").and_then(Value::as_i64) {
         Some(id) => {
-            let prev = manual_row(&tx, id)?.ok_or_else(|| anyhow!("timeline entry {id} not found"))?;
+            let prev = manual_row(tx, id)?.ok_or_else(|| anyhow!("timeline entry {id} not found"))?;
             let mut s = prev.clone();
             for k in ["ts", "title", "host", "phase", "note", "pin", "tie", "grp"] {
                 if let Some(v) = p.get(k) {
@@ -322,42 +448,49 @@ pub fn manual_set(c: &Connection, p: &Value) -> Result<Value> {
             (tx.last_insert_rowid(), None)
         }
     };
-    log(&tx, "manual_set", p)?;
-    let r = bump(&tx)?;
-    tx.commit()?;
-    Ok(json!({"rev": r, "id": id, "before": before}))
+    log(tx, "manual_set", p)?;
+    Ok((id, before))
 }
 
 pub fn manual_delete(c: &Connection, id: i64) -> Result<Value> {
     let tx = c.unchecked_transaction()?;
-    let prev = manual_row(&tx, id)?;
-    tx.execute("DELETE FROM inv_manual WHERE id = ?1", [id])?;
-    log(&tx, "manual_delete", &json!({"id": id}))?;
+    let prev = manual_delete_in(&tx, id)?;
     let r = bump(&tx)?;
     tx.commit()?;
     Ok(json!({"rev": r, "before": prev}))
+}
+
+fn manual_delete_in(tx: &Connection, id: i64) -> Result<Option<Value>> {
+    let prev = manual_row(tx, id)?;
+    tx.execute("DELETE FROM inv_manual WHERE id = ?1", [id])?;
+    log(tx, "manual_delete", &json!({"id": id}))?;
+    Ok(prev)
 }
 
 /// Every mark (with timeline properties), for the frontend's store.
 pub fn list(c: &Connection) -> Result<Value> {
     let marks = query_json(c, "SELECT alert_id, phase, verdict, note, on_timeline, label, pin, tie, grp, updated FROM inv_marks", &[])?;
     let manual = query_json(c, "SELECT id, ts, title, host, phase, note, pin, tie, grp, created, updated FROM inv_manual ORDER BY id", &[])?;
-    Ok(json!({"rev": rev(c)?, "marks": marks, "manual": manual}))
+    Ok(json!({"rev": rev(c)?, "marks": marks, "manual": manual, "boxes": boxes(c)?}))
 }
 
 /// The Hayabusa Timeline's entries: detections on the timeline with what the graphic shows, and the
 /// free-text entries. The frontend orders and lays them out (and animates every change).
 pub fn timeline(c: &Connection) -> Result<Value> {
-    let alerts = query_json(
+    let mut alerts = query_json(
         c,
         "SELECT m.alert_id, m.phase, m.verdict, m.note, m.on_timeline, m.label, m.pin, m.tie, m.grp,
                 a.ts, a.host, a.computer, a.rule_title, a.level, a.level_num, a.channel, a.event_id, a.record_id, a.mitre_tactics, a.mitre_tags,
-                a.evtx_file, a.rule_file, a.uid, a.users, a.ips, a.details, a.run_id, a.raw_off, a.raw_sha256
-         FROM inv_marks m JOIN alerts a ON a.id = m.alert_id WHERE m.on_timeline > 0 ORDER BY a.ts, m.alert_id",
+                a.evtx_file, a.rule_file, a.uid, a.users, a.ips, a.details, a.run_id, a.raw_off, a.raw_sha256,
+                CASE WHEN f.all_fields LIKE '%Threat%' THEN f.all_fields END AS threat
+         FROM inv_marks m JOIN alerts a ON a.id = m.alert_id LEFT JOIN alert_all_fields f ON f.id = a.id WHERE m.on_timeline > 0 ORDER BY a.ts, m.alert_id",
         &[],
     )?;
+    for a in &mut alerts {
+        a["threat"] = json!(threat_name(a["details"].as_str(), a["threat"].as_str()));
+    }
     let manual = query_json(c, "SELECT id, ts, title, host, phase, note, pin, tie, grp FROM inv_manual ORDER BY id", &[])?;
-    Ok(json!({"rev": rev(c)?, "alerts": alerts, "manual": manual}))
+    Ok(json!({"rev": rev(c)?, "alerts": alerts, "manual": manual, "boxes": boxes(c)?}))
 }
 
 /// The whole investigation as JSON (export), keyed by Hayabusa's own identity of each detection
@@ -370,7 +503,7 @@ pub fn export(c: &Connection, case_name: &str) -> Result<Value> {
         &[],
     )?;
     let manual = query_json(c, "SELECT ts, title, host, phase, note, pin, tie, grp FROM inv_manual ORDER BY id", &[])?;
-    Ok(json!({"format": "hayabusa-gui-investigation/1", "case": case_name, "exported": crate::util::now_iso(), "tool_version": crate::TOOL_VERSION, "marks": marks, "manual": manual}))
+    Ok(json!({"format": "hayabusa-gui-investigation/1", "case": case_name, "exported": crate::util::now_iso(), "tool_version": crate::TOOL_VERSION, "marks": marks, "manual": manual, "boxes": boxes(c)?}))
 }
 
 /// Import an exported investigation: marks are matched to this case's detections by (EvtxFile name,
@@ -415,6 +548,11 @@ pub fn import(c: &Connection, v: &Value) -> Result<Value> {
         )?;
         added += 1;
     }
+    for b in v["boxes"].as_array().cloned().unwrap_or_default() {
+        if let (Some(phase), Some(note)) = (b["phase"].as_str(), b["note"].as_str()) {
+            box_note_in(&tx, phase, Some(note))?;
+        }
+    }
     log(&tx, "import", &json!({"matched": matched, "unmatched": unmatched, "manual": added}))?;
     let r = bump(&tx)?;
     tx.commit()?;
@@ -429,7 +567,8 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE annotations(target_kind TEXT, target_id TEXT, tag TEXT, note TEXT);
                          CREATE TABLE alerts(id INTEGER PRIMARY KEY, ts INTEGER, host TEXT, computer TEXT, rule_title TEXT, level TEXT, level_num INTEGER, channel TEXT, event_id INTEGER, record_id INTEGER,
-                         mitre_tactics TEXT, mitre_tags TEXT, evtx_file TEXT, rule_file TEXT, uid INTEGER, users TEXT, ips TEXT, details TEXT, run_id INTEGER, raw_off INTEGER, raw_sha256 TEXT, rule_id TEXT);").unwrap();
+                         mitre_tactics TEXT, mitre_tags TEXT, evtx_file TEXT, rule_file TEXT, uid INTEGER, users TEXT, ips TEXT, details TEXT, run_id INTEGER, raw_off INTEGER, raw_sha256 TEXT, rule_id TEXT);
+                         CREATE TABLE alert_all_fields(id INTEGER PRIMARY KEY, all_fields TEXT);").unwrap();
         for i in 1..=5 {
             c.execute("INSERT INTO alerts(id, ts, host, rule_title, record_id, evtx_file, rule_id) VALUES (?1, ?2, 'H', 'r', ?1, 'C:\\x\\Security.evtx', 'rid')", params![i, i * 1000]).unwrap();
         }
@@ -497,5 +636,77 @@ mod tests {
         manual_delete(&c, id).unwrap();
         assert_eq!(timeline(&c).unwrap()["manual"].as_array().unwrap().len(), 0);
         assert!(rev(&c).unwrap() >= 4);
+    }
+
+    #[test]
+    fn a_batch_is_one_change_and_one_undo_step() {
+        let c = db();
+        mark(&c, &json!({"ids": [1, 2, 3], "phase": "Execution"})).unwrap();
+        let m = manual_set(&c, &json!({"title": "note", "ts": 10})).unwrap()["id"].as_i64().unwrap();
+        let r0 = rev(&c).unwrap();
+        let state = |c: &Connection| { let mut l = list(c).unwrap(); l["rev"] = Value::Null; for k in ["marks", "manual"] { for x in l[k].as_array_mut().unwrap() { x["updated"] = Value::Null; } } l };
+        let s0 = state(&c);
+        // delete two detections and the free-text entry together; one of them is changed twice
+        let b = batch(&c, &json!({"calls": [
+            {"method": "inv.mark", "params": {"ids": [1], "pin": 5000.0}},
+            {"method": "inv.mark", "params": {"ids": [1, 2], "timeline": "remove"}},
+            {"method": "inv.manual_delete", "params": {"id": m}},
+        ]})).unwrap();
+        assert_eq!(rev(&c).unwrap(), r0 + 1);
+        let t = timeline(&c).unwrap();
+        assert_eq!(t["alerts"].as_array().unwrap().len(), 1);
+        assert!(t["manual"].as_array().unwrap().is_empty());
+        let u = restore(&c, &json!({"items": b["before"], "manual": b["manual_before"]})).unwrap();
+        assert_eq!(state(&c), s0);
+        // redo with what the undo returned
+        restore(&c, &json!({"items": u["before"], "manual": u["manual_before"]})).unwrap();
+        assert_eq!(timeline(&c).unwrap()["alerts"].as_array().unwrap().len(), 1);
+        // a failing call leaves nothing behind
+        let s1 = state(&c);
+        assert!(batch(&c, &json!({"calls": [{"method": "inv.mark", "params": {"ids": [3], "phase": "Impact"}}, {"method": "inv.manual_set", "params": {"title": " "}}]})).is_err());
+        assert_eq!(state(&c), s1);
+    }
+
+    #[test]
+    fn reset_empties_the_timeline_and_can_be_undone() {
+        for clear in [false, true] {
+            let c = db();
+            mark(&c, &json!({"ids": [1], "phase": "Execution", "note": "why", "label": "ran", "pin": 7.0})).unwrap();
+            mark(&c, &json!({"ids": [2], "timeline": "add"})).unwrap();
+            manual_set(&c, &json!({"title": "mail", "ts": 10})).unwrap();
+            box_note(&c, &json!({"phase": "Execution", "note": "macro"})).unwrap();
+            let t0 = timeline(&c).unwrap();
+            assert_eq!(t0["boxes"], json!([{"phase": "Execution", "note": "macro"}]));
+            let r = reset(&c, &json!({"clear_marks": clear})).unwrap();
+            let t = timeline(&c).unwrap();
+            assert!(t["alerts"].as_array().unwrap().is_empty() && t["manual"].as_array().unwrap().is_empty() && t["boxes"].as_array().unwrap().is_empty());
+            let m = marks(&c).unwrap();
+            // the phase and note of a detection survive a plain reset; a bare "added" mark leaves no row
+            assert_eq!(m.get(&1).and_then(|x| x.phase.clone()).is_some(), !clear);
+            assert!(!m.contains_key(&2));
+            // marks that were never on the timeline are not touched
+            assert_eq!(m[&4].verdict.as_deref(), Some("suspicious"));
+            restore(&c, &json!({"items": r["before"], "manual": r["manual_before"], "boxes": r["boxes_before"]})).unwrap();
+            let mut t1 = timeline(&c).unwrap();
+            t1["rev"] = t0["rev"].clone();
+            assert_eq!(t1, t0);
+        }
+    }
+
+    #[test]
+    fn threat_names_of_antivirus_detections() {
+        let name = "Exploit:Script/IISNemes.A!gen";
+        let d = json!({"Threat": name, "Severity": "Severe"}).to_string();
+        assert_eq!(threat_name(Some(&d), None).as_deref(), Some(name));
+        let a = json!({"Threat Name": name, "Threat ID": 1}).to_string();
+        assert_eq!(threat_name(Some("{}"), Some(&a)).as_deref(), Some(name));
+        assert_eq!(threat_name(Some(&json!({"Threat": "-"}).to_string()), Some("null")), None);
+        assert_eq!(threat_name(Some("not json"), None), None);
+        let c = db();
+        c.execute("INSERT INTO alert_all_fields VALUES (1, ?1)", [&a]).unwrap();
+        mark(&c, &json!({"ids": [1, 2], "phase": "Execution"})).unwrap();
+        let t = timeline(&c).unwrap();
+        assert_eq!(t["alerts"][0]["threat"], name);
+        assert!(t["alerts"][1]["threat"].is_null());
     }
 }

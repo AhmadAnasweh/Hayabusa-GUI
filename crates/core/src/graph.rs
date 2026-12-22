@@ -166,6 +166,11 @@ fn sql_list(hosts: &[String]) -> String {
     hosts.iter().map(|h| format!("'{}'", h.to_ascii_uppercase().replace('\'', "''"))).collect::<Vec<_>>().join(",")
 }
 
+/// The malware name of an antivirus detection, from Hayabusa's Details: "Threat" (its short name) or "Threat Name" (rules
+/// that show every event field). NULL for every other detection. The channel is looked at first: it lies at the start of
+/// the row, while `details` often lies on another page of the database (one more disk read for each of 20,000 markers).
+pub const THREAT_SQL: &str = "CASE WHEN instr(channel, 'Defender') > 0 AND instr(details, '\"Threat') > 0 AND json_valid(details) THEN COALESCE(json_extract(details, '$.Threat'), json_extract(details, '$.\"Threat Name\"'), json_extract(details, '$.ThreatName')) END";
+
 pub fn timeline(c: &Connection, r: &TimelineRequest) -> Result<Value> {
     let extra = timeline_filter(r);
     let (dmin, dmax): (Option<i64>, Option<i64>) = c.query_row(&format!("SELECT MIN(ts), MAX(ts) FROM alerts WHERE 1=1{extra}"), [], |x| Ok((x.get(0)?, x.get(1)?)))?;
@@ -182,7 +187,7 @@ pub fn timeline(c: &Connection, r: &TimelineRequest) -> Result<Value> {
         out["mode"] = json!("items");
         out["items"] = json!(query_json(
             c,
-            &format!("SELECT id, ts, host, {lane_col} AS lane, level_num AS level, rule_title, rule_id, uid, event_id, channel, is_correlation, mitre_tags, mitre_tactics, source, source_name FROM alerts WHERE ts BETWEEN ?1 AND ?2 AND level_num >= ?3{extra} ORDER BY ts LIMIT ?4"),
+            &format!("SELECT id, ts, host, {lane_col} AS lane, level_num AS level, rule_title, rule_id, uid, event_id, channel, is_correlation, mitre_tags, mitre_tactics, source, source_name, {THREAT_SQL} AS threat FROM alerts WHERE ts BETWEEN ?1 AND ?2 AND level_num >= ?3{extra} ORDER BY ts LIMIT ?4"),
             &[&lo, &hi, &r.min_level, &(max_items as i64)],
         )?);
     } else {
@@ -311,4 +316,30 @@ pub fn process_detail(c: &Connection, pkey: &str) -> Result<Value> {
     uids.sort();
     uids.dedup();
     Ok(json!({"process": p, "alerts": alerts, "network": net, "children": children, "parent": parent.into_iter().next(), "event_uids": uids}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn threat_names_in_sql_match_the_ones_of_the_timeline() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE a(id INTEGER, details TEXT, channel TEXT)").unwrap();
+        let rows = [
+            r#"{"Threat":"Exploit:Script/IISNemes.A!gen","Severity":"Severe"}"#,
+            r#"{"Action ID":9,"Threat ID":2147,"Threat Name":"Trojan:PowerShell/Powersploit.M"}"#,
+            r#"{"Threat ID":1}"#,
+            r#"{"CommandLine":"echo \"Threat\""}"#,
+            r#"broken "Threat" text"#,
+        ];
+        for (i, d) in rows.iter().enumerate() {
+            c.execute("INSERT INTO a VALUES (?1, ?2, 'Microsoft-Windows-Windows Defender/Operational')", rusqlite::params![i as i64, d]).unwrap();
+        }
+        let got = query_json(&c, &format!("SELECT {THREAT_SQL} AS t FROM a ORDER BY id"), &[]).unwrap();
+        for (g, d) in got.iter().zip(rows) {
+            assert_eq!(g["t"].as_str().map(String::from), crate::inv::threat_name(Some(d), None), "{d}");
+        }
+        assert_eq!(got[1]["t"], "Trojan:PowerShell/Powersploit.M");
+    }
 }

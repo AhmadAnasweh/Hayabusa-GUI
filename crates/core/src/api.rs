@@ -800,7 +800,13 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
                 return Ok(json!({"groups": [], "totals": []}));
             }
             let union = parts.join(" UNION ALL ");
-            let groups = query_json(&db, &format!("SELECT g.*, t.status AS triage, t.note AS triage_note FROM ({union}) g LEFT JOIN alert_triage t ON t.group_key = g.kind || '|' || g.source || '|' || g.rule_id || '|' || COALESCE(g.host,'') ORDER BY g.level DESC, g.last_ts DESC LIMIT 1500"), &[&lo, &hi, &min, &host])?;
+            let mut groups = query_json(&db, &format!("SELECT g.*, t.status AS triage, t.note AS triage_note FROM ({union}) g LEFT JOIN alert_triage t ON t.group_key = g.kind || '|' || g.source || '|' || g.rule_id || '|' || COALESCE(g.host,'') ORDER BY g.level DESC, g.last_ts DESC LIMIT 1500"), &[&lo, &hi, &min, &host])?;
+            // antivirus rules: which malware they reported on that host (one rule covers many names). `+ts` keeps SQLite on
+            // the (host, rule) index: by (host, ts) it read every detection of the host for every group
+            for g in groups.iter_mut().filter(|g| g["kind"] == "alert" && g["channel"].as_str().is_some_and(|c| c.contains("Defender")) && g["details"].as_str().is_some_and(|d| d.contains("\"Threat"))) {
+                let names = query_json(&db, &format!("SELECT threat, COUNT(*) AS n FROM (SELECT {} AS threat FROM alerts WHERE rule_id = ?1 AND host = ?2 AND source = ?3 AND +ts BETWEEN ?4 AND ?5) WHERE threat IS NOT NULL AND threat NOT IN ('', '-', 'n/a') GROUP BY threat ORDER BY n DESC LIMIT 12", crate::graph::THREAT_SQL), &[&g["rule_id"].as_str().unwrap_or(""), &g["host"].as_str().unwrap_or(""), &g["source"].as_str().unwrap_or(""), &lo, &hi])?;
+                g["threats"] = json!(names);
+            }
             let mut tot: std::collections::BTreeMap<(String, i64), (i64, i64)> = std::collections::BTreeMap::new();
             for g in &groups {
                 let e = tot.entry((g["source"].as_str().unwrap_or("").to_string(), g["level"].as_i64().unwrap_or(0))).or_default();
@@ -1065,6 +1071,14 @@ fn dispatch_web(st: &Arc<AppState>, method: &str, params: &Value) -> Option<Resu
                 let (marks, _) = st.marks_for(&c)?;
                 ix.values(s(params, "field")?, params.get("prefix").and_then(Value::as_str).unwrap_or(""), oi(params, "limit").unwrap_or(12) as usize, &marks, &st.phases())?
             }
+            "discover.column" => {
+                let c = st.case()?;
+                let ix = discover_index(st, &c)?;
+                let (marks, rev) = st.marks_for(&c)?;
+                let unique = params.get("unique").and_then(Value::as_bool).unwrap_or(false);
+                let local = params.get("tz").and_then(Value::as_str) == Some("local");
+                ix.column(&p(params)?, s(params, "field")?, unique, &marks, rev, local)?
+            }
             "discover.fields" => {
                 let c = st.case()?;
                 discover_index(st, &c)?.fields()
@@ -1116,7 +1130,7 @@ fn dispatch_web(st: &Arc<AppState>, method: &str, params: &Value) -> Option<Resu
                 let db = c.db.lock();
                 crate::inv::timeline(&db)?
             }
-            "inv.mark" | "inv.restore" | "inv.manual_set" | "inv.manual_delete" | "inv.import" | "inv.mark_query" => {
+            "inv.mark" | "inv.restore" | "inv.manual_set" | "inv.manual_delete" | "inv.import" | "inv.mark_query" | "inv.batch" | "inv.reset" | "inv.box_note" => {
                 let c = st.case()?;
                 let out = match method {
                     "inv.mark_query" => {
@@ -1140,6 +1154,9 @@ fn dispatch_web(st: &Arc<AppState>, method: &str, params: &Value) -> Option<Resu
                             "inv.restore" => crate::inv::restore(&db, params)?,
                             "inv.manual_set" => crate::inv::manual_set(&db, params)?,
                             "inv.manual_delete" => crate::inv::manual_delete(&db, i(params, "id")?)?,
+                            "inv.batch" => crate::inv::batch(&db, params)?,
+                            "inv.reset" => crate::inv::reset(&db, params)?,
+                            "inv.box_note" => crate::inv::box_note(&db, params)?,
                             _ => crate::inv::import(&db, params.get("data").unwrap_or(&Value::Null))?,
                         }
                     }

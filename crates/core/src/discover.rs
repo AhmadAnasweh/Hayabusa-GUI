@@ -406,6 +406,16 @@ fn is_desc(req: &DiscoverRequest) -> bool {
     }
 }
 
+/// A timestamp as exports write it: ISO UTC, or the analyst's local time with its offset.
+fn ts_text(us: i64, local: bool, off_min: i32) -> String {
+    if !local {
+        return iso_us(us);
+    }
+    let off = off_min as i64;
+    let d = chrono::DateTime::<chrono::Utc>::from_timestamp_micros(us + off * 60_000_000).map(|d| d.format("%Y-%m-%d %H:%M:%S%.6f").to_string()).unwrap_or_default();
+    format!("{d} {}{:02}:{:02}", if off < 0 { '-' } else { '+' }, off.abs() / 60, off.abs() % 60)
+}
+
 pub fn iso_us(us: i64) -> String {
     chrono::DateTime::<chrono::Utc>::from_timestamp_micros(us).map(|d| d.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()).unwrap_or_default()
 }
@@ -1869,6 +1879,116 @@ impl DiscoverIndex {
         Ok(json!({"rows": rows, "anchor": anchor_index}))
     }
 
+    /// Every value of one column in the current result, for the clipboard: one per result in the order shown, or each
+    /// distinct value once with its count (`unique`, most frequent first; lists such as MitreTags count per item).
+    /// Results without a value are left out. Hayabusa's own columns are read from the index's columns; event fields
+    /// from the stored detections, of which at most COLUMN_DOCS are read (`examined` < `total` says so).
+    pub fn column(&self, req: &DiscoverRequest, field: &str, unique: bool, marks: &Marks, marks_rev: u64, local: bool) -> Result<Value> {
+        const COLUMN_DOCS: usize = 200_000;
+        const MAX_BYTES: usize = 64 << 20;
+        let (q, _) = self.request_query(req, marks).map_err(|e| anyhow!("{}", e.message))?;
+        let target = self.resolve(field).map_err(|(m, _)| anyhow!(m))?;
+        let sorted = self.sorted(&*q, &Self::cache_key(req, marks_rev, Self::uses_marks(req)), &req.sort_field, is_desc(req))?;
+        let searcher = self.reader.searcher();
+        let total = sorted.addrs.len();
+        let (mut out, mut bytes, mut examined, mut with) = (Vec::<String>::new(), 0usize, 0usize, 0usize);
+        let mut counts: HashMap<String, u64> = HashMap::new();
+        // false = enough for one clipboard
+        let mut take = |vals: Vec<String>| -> bool {
+            examined += 1;
+            let vals: Vec<String> = vals.into_iter().filter(|v| !v.is_empty() && v != "-").collect();
+            if vals.is_empty() {
+                return true;
+            }
+            with += 1;
+            if unique {
+                for v in vals.into_iter().collect::<HashSet<_>>() {
+                    if !counts.contains_key(&v) {
+                        bytes += v.len();
+                    }
+                    *counts.entry(v).or_default() += 1;
+                }
+            } else {
+                let v = vals.join(", ");
+                bytes += v.len() + 2;
+                out.push(v);
+            }
+            bytes < MAX_BYTES
+        };
+        let multi = |n: &str| CORE.iter().any(|c| c.name == n && c.multi);
+        let segs = searcher.segment_readers();
+        match &target {
+            Target::Ts => {
+                let cols: Vec<_> = segs.iter().map(|s| s.fast_fields().i64("_ts")).collect::<std::result::Result<_, _>>()?;
+                for a in sorted.addrs.iter() {
+                    let v = cols[a.segment_ord as usize].first(a.doc_id).map(|us| ts_text(us, local, req.tz_offset_min));
+                    if !take(v.into_iter().collect()) {
+                        break;
+                    }
+                }
+            }
+            Target::Num(n) => {
+                let cols: Vec<_> = segs.iter().map(|s| s.fast_fields().u64(n)).collect::<std::result::Result<_, _>>()?;
+                for a in sorted.addrs.iter() {
+                    if !take(cols[a.segment_ord as usize].first(a.doc_id).map(|v| v.to_string()).into_iter().collect()) {
+                        break;
+                    }
+                }
+            }
+            Target::Level | Target::Str(_) if !matches!(&target, Target::Str(n) if multi(n)) => {
+                let name = if let Target::Str(n) = &target { *n } else { "Level" };
+                let cols: Vec<_> = segs.iter().map(|s| s.fast_fields().str(name)).collect::<std::result::Result<_, _>>()?;
+                for a in sorted.addrs.iter() {
+                    let mut v = String::new();
+                    if let Some(c) = &cols[a.segment_ord as usize] {
+                        if let Some(o) = c.ords().first(a.doc_id) {
+                            c.ord_to_str(o, &mut v)?;
+                        }
+                    }
+                    if !take(vec![v]) {
+                        break;
+                    }
+                }
+            }
+            _ => {
+                let text = |v: &Value| -> Vec<String> {
+                    match v {
+                        Value::Null => vec![],
+                        Value::String(s) => vec![s.clone()],
+                        Value::Array(a) => a.iter().map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string())).collect(),
+                        Value::Object(o) => vec![o.iter().map(|(k, v)| format!("{k}: {}", v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect::<Vec<_>>().join(" ¦ ")],
+                        other => vec![other.to_string()],
+                    }
+                };
+                for a in sorted.addrs.iter().take(COLUMN_DOCS) {
+                    let mut d = self.doc_json(&searcher, *a)?;
+                    let vals = match &target {
+                        Target::Mark(m) => {
+                            Self::with_marks(&mut d, marks);
+                            let key = match *m { "Phase" => "phase", "Verdict" => "verdict", "Note" => "note", _ => "on_timeline" };
+                            text(&d["mark"][key])
+                        }
+                        // the same field the results table shows: the event's own value before Hayabusa's Details
+                        Target::Json(p) => d["AllFieldInfo"].get(p).or_else(|| d["Details"].get(p)).map(text).unwrap_or_default(),
+                        Target::Str(n) => text(&d[*n]),
+                        _ => text(&d["Details"]),
+                    };
+                    if !take(vals) {
+                        break;
+                    }
+                }
+            }
+        }
+        let values = if unique {
+            let mut v: Vec<(String, u64)> = counts.into_iter().collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            json!(v.into_iter().map(|(value, count)| json!({"value": value, "count": count})).collect::<Vec<_>>())
+        } else {
+            json!(out)
+        };
+        Ok(json!({"field": field, "total": total, "examined": examined, "with_value": with, "unique": unique, "values": values}))
+    }
+
     /// Write the whole current result to a file in the case's exports folder: CSV in Hayabusa's column style
     /// (lists joined with " ¦ ", Details as "Key: value ¦ ...") or JSON Lines.
     pub fn export(&self, req: &DiscoverRequest, marks: &Marks, marks_rev: u64, format: &str, columns: &[String], dest: &Path, local: bool) -> Result<Value> {
@@ -1889,15 +2009,7 @@ impl DiscoverIndex {
             }
             c
         };
-        let fmt_ts = |us: i64| -> String {
-            if local {
-                let off = req.tz_offset_min as i64;
-                let d = chrono::DateTime::<chrono::Utc>::from_timestamp_micros(us + off * 60_000_000).map(|d| d.format("%Y-%m-%d %H:%M:%S%.6f").to_string()).unwrap_or_default();
-                format!("{d} {}{:02}:{:02}", if off < 0 { '-' } else { '+' }, off.abs() / 60, off.abs() % 60)
-            } else {
-                iso_us(us)
-            }
-        };
+        let fmt_ts = |us: i64| -> String { ts_text(us, local, req.tz_offset_min) };
         let cell = |d: &Value, c: &str| -> String {
             let v = match c {
                 "Timestamp" => return fmt_ts(d["ts"].as_i64().unwrap_or(0)),
@@ -2189,5 +2301,30 @@ mod tests {
         assert!(fields.as_array().unwrap().iter().any(|f| f["name"] == "ProcessId" && f["type"] == "number"));
         let v = ix.validate("EventID=4624", "kql", &marks, 0);
         assert_eq!(v["warnings"][0]["suggestion"], "EventID:4624");
+    }
+
+    #[test]
+    fn a_whole_column_for_the_clipboard() {
+        let (_d, ix) = mk_case();
+        let mut marks = Marks::new();
+        marks.insert(2, Mark { phase: Some("Lateral Movement".into()), verdict: None, note: None, on_timeline: true });
+        let asc = DiscoverRequest { sort_dir: "asc".into(), ..Default::default() };
+        let col = |f: &str, unique: bool| ix.column(&asc, f, unique, &marks, 1, false).unwrap();
+        // Hayabusa's columns, in the order shown and in their original letter case
+        assert_eq!(col("Computer", false)["values"], json!(["DC01.corp.local", "DC01.corp.local", "ws7.corp.local", "ws7.corp.local"]));
+        assert_eq!(col("Computer", true)["values"], json!([{"value": "DC01.corp.local", "count": 2}, {"value": "ws7.corp.local", "count": 2}]));
+        assert_eq!(col("EventID", false)["values"], json!(["4624", "4624", "1", "4688"]));
+        assert_eq!(col("Level", false)["values"][2], "critical");
+        assert_eq!(col("Timestamp", false)["values"][0], "2019-03-18T22:15:49.645889Z");
+        // event fields: results without a value are left out and reported
+        let ip = col("IpAddress", false);
+        assert_eq!(ip["values"], json!(["10.0.0.5", "10.0.0.9"]));
+        assert_eq!((ip["total"].as_u64(), ip["with_value"].as_u64()), (Some(4), Some(2)));
+        assert_eq!(col("MitreTags", true)["values"].as_array().unwrap().len(), 2);
+        assert_eq!(col("Phase", false)["values"], json!(["Lateral Movement"]));
+        // only the results of the search
+        let one = DiscoverRequest { query: "EventID:4688".into(), ..Default::default() };
+        assert_eq!(ix.column(&one, "CommandLine", false, &marks, 1, false).unwrap()["values"], json!(["cmd /c whoami"]));
+        assert!(ix.column(&asc, "NoSuchField", false, &marks, 1, false).is_err());
     }
 }
