@@ -1,3 +1,65 @@
+# Hayabusa GUI 2 — test report (release 2.1.0)
+
+## 2.1.0
+
+**Final full run on the 2.1.0 release build, zero failures:**
+
+| Run | Passed | Failed | Skipped (by design) |
+|---|---|---|---|
+| UI specs in **Chrome** (15 specs) | **85** | 0 | 0 |
+| UI specs in **Edge** (15 specs) | **82** | 0 | 3 (persistence: one instance, run once in Chrome) |
+| Launcher spec (Chrome + Edge) | **10** | 0 | 10 (browser-independent tests run once; the opt-in real-default-browser test) |
+| Unit tests (`soc-core`, `soc-server`) | **55** | 0 | 1 (pre-existing ignored) |
+
+`Hayabusa-GUI.exe` SHA-256 `397fe2cb…b7c4c86e`. The real Chrome and Edge programs were used; to run two halves at a time
+the UI specs ran without visible windows (headless), only `copy-image` and `launcher` with visible ones (the Windows
+clipboard and the default browser need them). The performance and soak tests of 2.0.1 (§6) were not repeated; the new
+queries were timed on two real cases of 97,000 and 650,000 detections: the Alerts page answers in 7 s and 19 s right
+after a cold start, including opening the case from a hard disk; copying a column of 97,000 values takes 0.2 s once open.
+
+What 2.1 added, and the specs that check it with a real mouse and keyboard in both browsers:
+
+| Item | Spec | What is checked |
+|---|---|---|
+| Editing many timeline entries | `timeline-editing.spec` (7) | a box pulled over entries selects exactly those; Delete, the Delete button, Undo in the toast; one Ctrl+Z restores marks and free-text entries exactly; Ctrl+click; the Select tool, Shift + drag from on top of an entry, Ctrl+A, scrolling while pulling the box; a selection dragged elsewhere (pins), Alt+↑ / ↓ (pins vanish back at the own time), dropped on another phase in Boxes and Kill chain (what is dragged stays on top); dropped below the last entry of a box; keys stay with a text field |
+| Keyboard layouts | `timeline-editing.spec` | Ctrl+Z / Ctrl+Y / T as an Arabic layout sends them (`ئ`, `غ`, `ف` with the key's place); undo with the focus on a list or a check box |
+| Notes, Reset | `timeline-editing.spec` | notes on entries and phase boxes in the graphic of every template, undo / redo, after a reload; Reset with and without clearing the marks, Escape cancels, undo restores everything |
+| Templates | `timeline-editing.spec`, `copy-image.spec` | all 8 show every entry, no entry overlaps another or leaves the picture, each copies as PNG; the light / dark button (24 px at most, top right corner) |
+| Threat names | `v21-details.spec` | real Defender events of the public sample logs; synthetic 1116 (Details) and 1117 (event field only), in the alert list, Search, Alerts, details panel and all 8 templates; switched off and on |
+| Two export versions | `v21-details.spec` | *My timeline* has the notes and none of the alert data; *Full details* has all of it, in Word, HTML, Markdown, CSV and on the clipboard; redacted: no host, account, SID, IP or client folder in any format |
+| List under the timelines | `v21-details.spec`, `timeline-interaction.spec` | also on a device's page; count and order equal the index for the range, one host, one square, the minimum severity; end of the list reachable; marks and opens; divider and switch survive a reload; Custom Sigma lists only its own |
+| Search columns | `v21-details.spec` | every value of all results on the clipboard (more than the rows loaded), unique, with counts that add up, an event field from the field list, the time column; double-click fits long and short columns, nothing cut; titles exactly over their data |
+| Antivirus | `v21-details.spec` | a blocked answer (simulated 499) is asked for once, not again on the next visits; Try again asks again |
+
+Unit tests added: atomic batches and their undo, reset, threat names, column values (`cargo test -p soc-core`).
+
+Bugs found and fixed for 2.1 (numbering continues §7):
+
+| # | Bug | Root cause | Fix |
+|---|---|---|---|
+| 42 | **Ctrl+Z, Ctrl+Y and every page key did nothing with an Arabic keyboard layout** | the handler compared the typed character; that layout sends `ئ` for the Z key | the key's place on the keyboard decides when the character is not Latin |
+| 43 | Ctrl+Z did nothing after a drop-down list had been used | lists were treated like text fields | only text fields keep their own undo |
+| 44 | Search: column titles up to 60 px beside their data | the app-wide `.row` gap (8 px) applied to the rows but not to the header | no gap in the rows; the test compares every title with its column |
+| 45 | "group repeats" hid the note of a repeated detection | entries with different notes were merged | only entries with the same note are merged |
+| 46 | Detection timeline: where squares of several severities lie on top of each other, a click, the tooltip and "Add all" took only the lowest one; "Add all" on the Custom Sigma timeline also took built-in detections of that period | each severity was a square of its own; the request had no rule source | the squares of one place act together, with the count per severity in the tooltip; the request has the timeline's rules and severities |
+| 47 | Pages asked again for what the antivirus had blocked, raising its alert each time | no memory of blocked requests | held for 5 minutes or until Try again |
+| 48 | Escape did not close the export dialog after a button had been used | the disabled button dropped the focus | the dialog listens on the window |
+| 49 | Entries dragged over a later phase box disappeared behind it | drawing order | what is dragged is drawn on top |
+| 50 | Export pressed while the timeline was still loading gave a full-details report with 0 events | the details were fetched once, when the dialog opened | fetched for whatever is on the timeline; the buttons wait until everything is there |
+| 51 | On a device's page the timeline with its list collapsed to a strip | the page has no fixed height to divide | there the lane keeps its height and the list gets 400 px |
+| 52 | Real Defender events of the sample logs showed no threat name on Alerts and in the marker tooltip | rules without a short detail line write `Threat Name`, not `Threat` | both names are read everywhere; checked on the real events |
+| 53 | A fitted `Details` column still cut long command lines | a limit of 4,000 px | 12,000 px (about 1,800 characters) |
+| 54 | After the one-click fix of a mistyped query, Enter could insert a suggested value instead of searching | a value lookup still on its way (or started by the focus) opened the list; found as one failure in Edge, also possible in 2.0.1 | the fix cancels lookups and puts the cursor in the bar without the list |
+| 55 | **"Create case and analyse…" created the case but lost the chosen evidence and never started the analysis** (since 2.0) | the form disappears when the case opens, and the evidence with it | the evidence is handed to the page of the new case; found while recording the demo, now a spec of its own |
+| 56 | Hayabusa Timeline in a narrow window: an empty strip on the right | grid shares below 1 (`.27fr`) give away only part of the space once the list is at its minimum width | shares above 1 |
+| 57 | The new threat names could make the Alerts page wait for minutes on a large case | for every antivirus group the query read every detection of the host (found as a request timeout while three test runs shared the disk) | the (host, rule) index, and only Defender events are looked at |
+
+Numbers 48 to 53 and 57 were found in new 2.1 code before its release.
+
+The report of 2.0.1 follows unchanged.
+
+---
+
 # Hayabusa GUI 2.0 — test report (release 2.0.1)
 
 Hayabusa GUI 2.0.1 (desktop app → local web app; 2.0.0 + two fixes found while preparing the release) · Hayabusa 4.4.0 (exe SHA-256 `b73e41ca…bf403`) · rules
