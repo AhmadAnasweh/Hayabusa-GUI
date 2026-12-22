@@ -5,21 +5,26 @@ import * as path from 'path';
 
 export const ROOT = path.resolve(__dirname, '..', '..', '..');
 export const WORK = path.join(ROOT, 'work');
-export const RUN = path.join(WORK, 'e2e-run');
-export const HOME = path.join(WORK, 'e2e-home');
-export const CASES = path.join(WORK, 'e2e-cases');
+/** Two runs at the same time (run.ps1 -Slot b): each has its own instance, settings, cases and results. */
+export const SLOT = process.env.HG_SLOT ? `-${process.env.HG_SLOT}` : '';
+export const RUN = path.join(WORK, `e2e-run${SLOT}`);
+export const HOME = path.join(WORK, `e2e-home${SLOT}`);
+export const CASES = path.join(WORK, `e2e-cases${SLOT}`);
 export const GOLDEN = path.join(WORK, 'e2e-golden');
-export const DATA = path.join(WORK, 'e2e-data');
+export const DATA = path.join(WORK, `e2e-data${SLOT}`);
 export const SHOTS = path.join(ROOT, 'reports', 'screenshots');
 export const PRIVATE_SHOTS = path.join(SHOTS, 'private');
 export const TMP = path.join(WORK, 'tmp');
 
 /** The launcher under test: the release build in dist\ (falls back to target\release). */
 export function launcherExe(): string {
+  // a debug build while working on the UI: HG_LAUNCHER=target\debug\soc-app.exe
+  if (process.env.HG_LAUNCHER) return path.resolve(ROOT, process.env.HG_LAUNCHER);
   for (const p of [path.join(ROOT, 'dist', 'Hayabusa-GUI.exe'), path.join(ROOT, 'target', 'release', 'soc-app.exe')]) if (fs.existsSync(p)) return p;
   throw new Error('No launcher build: run scripts\\build.ps1 first');
 }
 export function serverExe(): string {
+  if (process.env.HG_SERVER) return path.resolve(ROOT, process.env.HG_SERVER);
   for (const p of [path.join(ROOT, 'dist', 'soc-server.exe'), path.join(ROOT, 'target', 'release', 'soc-server.exe')]) if (fs.existsSync(p)) return p;
   throw new Error('No soc-server build: run scripts\\build.ps1 first');
 }
@@ -131,4 +136,15 @@ export function copyDir(from: string, to: string) {
     // robocopy exit codes below 8 mean success
     if (typeof e?.status === 'number' && e.status >= 8) throw e;
   }
+}
+
+/** Import a synthetic results file as a case of its own (once per run); returns the case folder's name. */
+export function importEdgeCase(key: string, file: string): string {
+  const name = `edge-${key}.case`;
+  const dir = path.join(CASES, name);
+  if (!fs.existsSync(path.join(dir, 'case.json'))) {
+    const out = execFileSync(serverExe(), ['import', '--case', dir, '--name', `Edge: ${key}`, '--file', file], { env: appEnv(path.join(WORK, `e2e-home-cli${SLOT}`)), encoding: 'utf8', timeout: 300_000 });
+    fs.writeFileSync(path.join(dir, 'import-report.json'), out);
+  }
+  return name;
 }

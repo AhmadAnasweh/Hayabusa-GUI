@@ -5,12 +5,12 @@ import { test, expect, Page, Browser } from '@playwright/test';
 import * as fs from 'fs';
 import * as net from 'net';
 import * as path from 'path';
-import { WORK, GOLDEN, HOME, startLauncher, quitInstance, freshUrl, instance, isRunning, copyDir, sleep } from '../lib/env';
+import { WORK, GOLDEN, HOME, startLauncher, quitInstance, freshUrl, instance, isRunning, copyDir, sleep, SLOT } from '../lib/env';
 import { signIn } from '../lib/http';
 import { waitReady } from '../lib/fixtures';
 
-const RHOME = path.join(WORK, 'e2e-robust-home');
-const RCASE = path.join(WORK, 'e2e-robust-case', 'FAKELAB.case');
+const RHOME = path.join(WORK, `e2e-robust-home${SLOT}`);
+const RCASE = path.join(WORK, `e2e-robust-case${SLOT}`, 'FAKELAB.case');
 let PORT = 0;
 
 function extracted(): Record<string, string> {
@@ -159,7 +159,7 @@ test.describe('Robustness', () => {
 
   test('Hayabusa missing: a clear message, and analysis cannot be started with a broken engine', async ({ page }) => {
     await quitInstance(RHOME);
-    const empty = path.join(WORK, 'e2e-robust-no-hayabusa');
+    const empty = path.join(WORK, `e2e-robust-no-hayabusa${SLOT}`);
     fs.mkdirSync(empty, { recursive: true });
     await launch({ SOC_HAYABUSA_DIR: empty });
     await open(page);

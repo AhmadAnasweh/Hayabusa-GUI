@@ -3,11 +3,10 @@
 // checked in the UI: empty dataset, a single alert, 3,000 alerts in the same second (500 at the same microsecond),
 // very long titles and command lines, Unicode / right-to-left text, missing fields, malformed and truncated files,
 // time-zone offsets and DST boundaries, duplicate records and detections spanning 26 years.
-import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { test, expect, Hg } from '../lib/fixtures';
-import { CASES, DATA, WORK, serverExe, appEnv } from '../lib/env';
+import { CASES, DATA, importEdgeCase } from '../lib/env';
 import { EDGE_FILES, makeEdgeData } from '../lib/edge-data';
 import { search, hitCount, row } from '../lib/ui';
 
@@ -15,13 +14,9 @@ type Rep = { files: { rows: number; skipped: number; duplicates: number; errors:
 const reports: Record<string, Rep> = {};
 
 function importCase(key: keyof typeof EDGE_FILES): string {
-  const name = `edge-${key}.case`;
+  if (!fs.existsSync(path.join(DATA, EDGE_FILES[key]))) makeEdgeData(DATA);
+  const name = importEdgeCase(key, path.join(DATA, EDGE_FILES[key]));
   const dir = path.join(CASES, name);
-  if (!fs.existsSync(path.join(dir, 'case.json'))) {
-    if (!fs.existsSync(path.join(DATA, EDGE_FILES[key]))) makeEdgeData(DATA);
-    const out = execFileSync(serverExe(), ['import', '--case', dir, '--name', `Edge: ${key}`, '--file', path.join(DATA, EDGE_FILES[key])], { env: appEnv(path.join(WORK, 'e2e-home-cli')), encoding: 'utf8', timeout: 300_000 });
-    fs.writeFileSync(path.join(dir, 'import-report.json'), out);
-  }
   try {
     // the import report: one entry per imported file
     const j = JSON.parse(fs.readFileSync(path.join(dir, 'import-report.json'), 'utf8'));

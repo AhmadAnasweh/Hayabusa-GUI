@@ -5,12 +5,12 @@
 import { test, expect, Page } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
-import { WORK, GOLDEN, HOME, startLauncher, quitInstance, freshUrl, instance, isRunning, copyDir, sleep } from '../lib/env';
+import { WORK, GOLDEN, HOME, startLauncher, quitInstance, freshUrl, instance, isRunning, copyDir, sleep, SLOT } from '../lib/env';
 import { signIn } from '../lib/http';
 import { waitReady } from '../lib/fixtures';
 
-const PHOME = path.join(WORK, 'e2e-persist-home');
-const PCASE = path.join(WORK, 'e2e-persist-case', 'FAKELAB.case');
+const PHOME = path.join(WORK, `e2e-persist-home${SLOT}`);
+const PCASE = path.join(WORK, `e2e-persist-case${SLOT}`, 'FAKELAB.case');
 
 function extracted(): Record<string, string> {
   const d = path.join(HOME, 'data');

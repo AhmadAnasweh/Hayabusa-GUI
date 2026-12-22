@@ -1,5 +1,8 @@
 import { defineConfig } from '@playwright/test';
 
+// a second run next to the first one (run.ps1 -Slot b) writes its results beside it
+const SLOT = process.env.HG_SLOT ? `-${process.env.HG_SLOT}` : '';
+
 // End-to-end tests of the real application: the release launcher (dist\Hayabusa-GUI.exe) is started by the global
 // setup with its own settings folder (work\e2e-home) on fresh copies of public test cases, and the tests drive it in
 // real Chrome and Edge windows (headed) with mouse and keyboard.
@@ -16,10 +19,10 @@ export default defineConfig({
   globalTeardown: './global-teardown.ts',
   reporter: [
     ['list'],
-    ['json', { outputFile: '../../reports/e2e-results.json' }],
-    ['html', { outputFolder: '../../work/e2e-report', open: 'never' }],
+    ['json', { outputFile: `../../reports/e2e-results${SLOT}.json` }],
+    ['html', { outputFolder: `../../work/e2e-report${SLOT}`, open: 'never' }],
   ],
-  outputDir: '../../work/e2e-output',
+  outputDir: `../../work/e2e-output${SLOT}`,
   use: {
     viewport: { width: 1600, height: 950 },
     headless: process.env.HG_HEADLESS === '1',

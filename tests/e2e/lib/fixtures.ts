@@ -40,12 +40,13 @@ export async function resetState(s: Session) {
   const l = await s.call('inv.list');
   const items = (l.marks ?? []).map((m: any) => ({ alert_id: m.alert_id, state: null }));
   const manual = (l.manual ?? []).map((m: any) => ({ id: m.id, state: null }));
-  if (items.length || manual.length) await s.call('inv.restore', { items, manual });
+  const boxes = (l.boxes ?? []).map((b: any) => ({ phase: b.phase, note: null }));
+  if (items.length || manual.length || boxes.length) await s.call('inv.restore', { items, manual, boxes });
   const st = await s.call('status');
   if (st.case) await s.call('ui.set', { scope: 'case', patch: { range: null, search: null, selection: null, inv: null, pages: null, lastView: null } });
   await s.call('ui.set', {
     scope: 'global',
-    patch: { theme: null, tz: null, phases: null, columns: null, exportOpts: null, history: null, savedSearches: null, popular: null, windows: null, pendingParams: null, onboarded: true },
+    patch: { theme: null, tz: null, phases: null, columns: null, exportOpts: null, threats: null, history: null, savedSearches: null, popular: null, windows: null, pendingParams: null, onboarded: true },
   });
 }
 

@@ -62,8 +62,14 @@ test.describe('Search', () => {
     await expect(pane.getByText(/Levle/).first()).toBeVisible();
     const fix = pane.getByRole('button', { name: 'Use Level:crit', exact: true });
     await expect(fix).toBeVisible();
+    // the values answer late (a slow disk): the list must not open over the fixed query and swallow Enter
+    await hg.page.route('**/api/discover.values', async (r) => { await new Promise((f) => setTimeout(f, 400)); await r.continue(); });
     await fix.click();
     await expect(input).toHaveValue('Level:crit');
+    await expect(input).toBeFocused();
+    await hg.page.waitForTimeout(700);
+    await expect(pane.getByRole('listbox', { name: 'Suggestions' })).toHaveCount(0);
+    await hg.page.unroute('**/api/discover.values');
     await submitAndWait(hg, () => input.press('Enter'));
     expect(await hitCount(hg)).toBe(SAMPLE.crit);
     // a value that does not exist: a hint instead of an empty page

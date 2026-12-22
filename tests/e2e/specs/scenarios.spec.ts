@@ -7,7 +7,7 @@ import * as path from 'path';
 import { test, expect, Hg } from '../lib/fixtures';
 import { CASES, DATA } from '../lib/env';
 import { EDGE_FILES, makeEdgeData } from '../lib/edge-data';
-import { search, row, menuPick, answerDialog, marks, tlEntries, tlBoxes, hitCount, revealLane } from '../lib/ui';
+import { search, row, menuPick, answerDialog, marks, tlEntries, tlBoxes, hitCount, revealLane, exportTimeline } from '../lib/ui';
 
 const qv = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
 
@@ -63,10 +63,7 @@ test.describe('Scenarios', () => {
     await inv.getByTestId('layout-vertical').click();
     await inv.getByTestId('copy-image').click();
     await expect(hg.page.locator('.toast.ok')).toContainText('Timeline image copied');
-    await inv.getByRole('button', { name: 'Export ▾' }).click();
-    const dl = hg.page.waitForEvent('download');
-    await menuPick(hg.page, ['Save as Word document (.doc)']);
-    expect((await dl).suggestedFilename()).toMatch(/\.doc$/);
+    expect((await exportTimeline(hg, 'mine', 'word')).name).toMatch(/\.doc$/);
   });
 
   test('2. IE10Win7: Cobalt Strike service -> getsystem -> Mimikatz (x20) -> logs cleared, found from the Detection timeline', async ({ hg }) => {
@@ -83,8 +80,14 @@ test.describe('Scenarios', () => {
     expect(bin, 'a square on the IE10WIN7 lane').toBeDefined();
     const cb = (await tl.locator('canvas').boundingBox())!;
     await hg.page.mouse.click(cb.x + bin.x, cb.y + bin.y);
+    // its detections are listed below the timeline, and from there on the Search page
+    await expect(tl.getByTestId('range-focus')).toContainText(lane);
+    // squares of several severities lie on top of each other: a click lists all of them
+    const there = t.hits.filter((h: any) => h.kind === 'bin' && h.lane === bin.lane && h.t0 === bin.t0).reduce((a: number, h: any) => a + h.n, 0);
+    await expect(tl.getByTestId('range-count')).toHaveText(`${there.toLocaleString('en-US')} detection${there === 1 ? '' : 's'}`);
+    await hg.shot('square-on-the-host-lane-listed-below');
+    await tl.getByRole('button', { name: 'Open in Search' }).click();
     await expect(hg.page.locator('.pane.active[data-view="search"]')).toBeVisible();
-    await hg.shot('square-on-the-host-lane-listed-in-search');
     await hg.api('ui.set', { scope: 'case', patch: { range: null } });
     await markRule(hg, H, 'CobaltStrike Service Installations - System', ['Mark as phase', 'Persistence']);
     await markRule(hg, H, 'Meterpreter or Cobalt Strike Getsystem Service Installation - System', ['Mark as phase', 'Privilege Escalation']);
@@ -126,10 +129,7 @@ test.describe('Scenarios', () => {
     expect(order[0]).toBe('Credential Access'); // the Kirbi ticket file came first (2021-10-20 09:18), then overpass-the-hash (13:39)
     expect(order.at(-1)).toBe('Impact');
     await hg.shot('boxes-in-attack-order');
-    await inv.getByRole('button', { name: 'Export ▾' }).click();
-    const dl = hg.page.waitForEvent('download');
-    await menuPick(hg.page, ['Save SVG']);
-    expect(fs.readFileSync((await (await dl).path())!, 'utf8')).toContain('Impact');
+    expect((await exportTimeline(hg, 'mine', 'svg')).buf.toString()).toContain('Impact');
   });
 
   test('4. FS03VULN: CrackMapExec -> admin share -> SecretDump -> hidden admin account, worked from the alert list', async ({ hg }) => {
@@ -165,10 +165,7 @@ test.describe('Scenarios', () => {
     const es = await tlEntries(hg.page);
     expect(es[0].label).toContain('Firewall');
     await hg.shot('timeline-with-analyst-entry');
-    await inv.getByRole('button', { name: 'Export ▾' }).click();
-    const dl = hg.page.waitForEvent('download');
-    await menuPick(hg.page, ['Save as Markdown table']);
-    const md = fs.readFileSync((await (await dl).path())!, 'utf8');
+    const md = (await exportTimeline(hg, 'mine', 'md')).buf.toString();
     expect(md).toContain('Firewall: SMB');
     expect(md).toContain('SecretDump');
   });

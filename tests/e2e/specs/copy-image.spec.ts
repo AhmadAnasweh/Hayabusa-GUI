@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { test, expect, Hg } from '../lib/fixtures';
 import { SHOTS } from '../lib/env';
-import { menuPick } from '../lib/ui';
+import { exportTimeline } from '../lib/ui';
 
 async function seed(hg: Hg) {
   const rows = (await hg.api('discover.search', { query: 'Level >= high', lang: 'kql', filters: [], offset: 0, limit: 400, sort_field: '', sort_dir: 'asc', tz_offset_min: 0 })).rows as any[];
@@ -68,7 +68,10 @@ test.describe('Copy image and exports', () => {
     for (const layout of ['vertical', 'horizontal', 'boxes'] as const) {
       await pane.getByTestId(`layout-${layout}`).click();
       for (const theme of ['Light', 'Dark'] as const) {
-        await pane.getByRole('group', { name: 'Image theme' }).getByRole('button', { name: theme, exact: true }).click();
+        // one small button: a press switches the colours, the next press switches back
+        const now = await pane.getByTestId('tl-theme').getAttribute('data-theme-now');
+        if (now !== theme.toLowerCase()) await pane.getByTestId('tl-theme').click();
+        await expect(pane.getByTestId('tl-theme')).toHaveAttribute('data-theme-now', theme.toLowerCase());
         for (const redact of [false, true]) {
           await pane.getByTestId('redact').setChecked(redact);
           for (const tz of ['UTC', 'Local'] as const) {
@@ -107,33 +110,30 @@ test.describe('Copy image and exports', () => {
     await seed(hg);
     const pane = await hg.view('investigation');
     await expect(pane.getByTestId('tl-count')).toHaveText('5 detections + 1 note');
-    const save = async (label: string) => {
-      await pane.getByRole('button', { name: 'Export ▾' }).click();
-      const dl = hg.page.waitForEvent('download');
-      await menuPick(hg.page, [label]);
-      const d = await dl;
-      return { name: d.suggestedFilename(), buf: fs.readFileSync((await d.path())!) };
-    };
-    const png = await save('Save PNG');
+    const png = await exportTimeline(hg, 'mine', 'png');
     expect(png.name).toMatch(/\.png$/);
     expect(png.buf.subarray(1, 4).toString()).toBe('PNG');
-    const svg = await save('Save SVG');
+    const svg = await exportTimeline(hg, 'mine', 'svg');
     expect(svg.buf.toString()).toMatch(/^<svg xmlns="http:\/\/www.w3.org\/2000\/svg"/);
     expect(svg.buf.toString()).toContain('Initial Access');
-    const md = await save('Save as Markdown table');
+    const md = await exportTimeline(hg, 'mine', 'md');
     const mdt = md.buf.toString();
     expect(mdt.split('\n').filter((l) => l.startsWith('| ') && !l.startsWith('|---')).length).toBe(1 + 6);
-    const doc = await save('Save as Word document (.doc)');
+    const doc = await exportTimeline(hg, 'mine', 'word');
     expect(doc.name).toMatch(/\.doc$/);
     expect(doc.buf.toString('utf8')).toContain('data:image/png;base64,');
     // redacted exports carry no hostnames
     await pane.getByTestId('redact').setChecked(true);
-    const mdr = (await save('Save as Markdown table')).buf.toString();
+    const mdr = (await exportTimeline(hg, 'mine', 'md')).buf.toString();
     expect(mdr).not.toContain('10.20.30.40');
     expect(mdr).not.toContain('FS03');
     await pane.getByTestId('redact').setChecked(false);
     // JSON round trip: export, clear everything, import -> the same marks and entries
-    const js = await save('Export investigation (JSON)');
+    await pane.getByTestId('tl-export').click();
+    const dl = hg.page.waitForEvent('download');
+    await hg.page.getByTestId('export-json').click();
+    const js = { buf: fs.readFileSync((await (await dl).path())!) };
+    await hg.page.getByTestId('export-dialog').getByRole('button', { name: 'Close' }).click();
     const data = JSON.parse(js.buf.toString());
     expect(data.format).toBe('hayabusa-gui-investigation/1');
     const before = await hg.api('inv.list');
@@ -142,9 +142,9 @@ test.describe('Copy image and exports', () => {
     fs.mkdirSync(test.info().outputDir, { recursive: true });
     const file = path.join(test.info().outputDir, 'investigation.json');
     fs.writeFileSync(file, js.buf);
-    await pane.getByRole('button', { name: 'Export ▾' }).click();
+    await pane.getByTestId('tl-export').click();
     const chooser = hg.page.waitForEvent('filechooser');
-    await menuPick(hg.page, ['Import investigation (JSON)…']);
+    await hg.page.getByTestId('import-json').click();
     await (await chooser).setFiles(file);
     await expect(hg.page.locator('.toast.ok')).toContainText('6 marks matched'.replace('6', String(before.marks.length)));
     await expect(pane.getByTestId('tl-count')).toHaveText('5 detections + 1 note');

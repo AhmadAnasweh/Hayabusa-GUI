@@ -237,16 +237,26 @@ test.describe('Detection timeline interaction', () => {
     const { pane, canvas, wrap } = await open(hg);
     let t = await settle(hg);
     let { cb } = await boxes(canvas, wrap);
-    // whole case: aggregated squares (40k detections). Click one: Search lists exactly its detections.
+    // whole case: aggregated squares (40k detections). Click one: the list below holds exactly its detections.
     expect(t.mode).toBe('bins');
     const visible = (x: TL, h: Hit) => h.y > x.scrollY + x.axisH + 8 && h.y < x.scrollY + x.viewH - 8 && h.x > x.plotLeft + 4 && h.x < x.plotLeft + x.plotW - 4;
-    const bin = t.hits.filter((h) => h.kind === 'bin' && visible(t, h)).sort((a, b) => (a.n ?? 0) - (b.n ?? 0))[0];
+    const bin = t.hits.filter((h) => h.kind === 'bin' && visible(t, h)).sort((a, b) => (a.n ?? 0) - (b.n ?? 0)).at(-1)!;
     expect(bin).toBeDefined();
+    // squares of several severities lie on top of each other: the tooltip counts them all, a click lists them all
+    const there = t.hits.filter((h) => h.kind === 'bin' && h.lane === bin.lane && h.t0 === bin.t0);
+    const sum = there.reduce((a, h) => a + (h.n ?? 0), 0);
+    expect(there.length, 'a square with several severities').toBeGreaterThan(1);
+    await hg.page.mouse.move(cb.x + bin.x, cb.y + bin.y);
+    await expect(hg.page.locator('.tooltip b').first()).toHaveText(`${sum.toLocaleString('en-US')} detections`);
     await hg.page.mouse.click(cb.x + bin.x, cb.y + bin.y);
+    await expect(pane.getByTestId('range-focus')).toBeVisible();
+    await expect(pane.getByTestId('range-count')).toHaveText(`${sum.toLocaleString('en-US')} detections`, { timeout: 30_000 });
+    await hg.shot('square-clicked-its-detections-listed-below');
+    // the same on the Search page
+    await pane.getByRole('button', { name: 'Open in Search' }).click();
     const search = hg.page.locator('.pane.active[data-view="search"]');
     await expect(search).toBeVisible();
-    await expect(search.getByTestId('hit-count')).toContainText((bin.n ?? 0).toLocaleString('en-US'), { timeout: 30_000 });
-    await hg.shot('square-clicked-search-lists-its-detections');
+    await expect(search.getByTestId('hit-count')).toContainText(sum.toLocaleString('en-US'), { timeout: 30_000 });
 
     // back on the timeline, zoomed into that period: single markers
     await hg.view('timeline');

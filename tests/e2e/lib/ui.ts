@@ -1,5 +1,6 @@
 // UI helpers shared by the specs: the right-click menu, the Search page, the Hayabusa Timeline graphic.
 import type { Locator, Page } from '@playwright/test';
+import * as fs from 'fs';
 import { expect, Hg } from './fixtures';
 
 /** A menu item by its label (exact), in the main menu (level 0) or an open submenu (level 1, 2...). */
@@ -127,4 +128,36 @@ export async function revealLane(page: Page, lane: string) {
   if (i < 0) return;
   await pane.locator('.tl').evaluate((el, y) => (el.scrollTop = Math.max(0, y - el.clientHeight / 2)), t.axisH + i * t.laneH);
   await page.waitForTimeout(300);
+}
+
+/** Export the timeline: open the dialog and press one format of one version ("mine" or "full"). */
+export async function exportTimeline(hg: Hg, version: 'mine' | 'full', format: string): Promise<{ name: string; buf: Buffer }> {
+  await hg.pane().getByTestId('tl-export').click();
+  const dlg = hg.page.getByTestId('export-dialog');
+  const b = dlg.getByTestId(`export-${version}-${format}`);
+  await expect(b).toBeEnabled({ timeout: 30_000 });
+  const dl = hg.page.waitForEvent('download');
+  await b.click();
+  const d = await dl;
+  const buf = fs.readFileSync((await d.path())!);
+  await dlg.getByRole('button', { name: 'Close' }).click();
+  await expect(dlg).toHaveCount(0);
+  return { name: d.suggestedFilename(), buf };
+}
+
+export type Box = { x: number; y: number; width: number; height: number };
+/** The mouse area of a timeline entry (after the layout animation). */
+export async function entryBox(hg: Hg, key: string): Promise<Box> {
+  await hg.page.waitForTimeout(500);
+  return (await hg.pane().locator(`[data-testid="timeline-svg"] g.it.entry[data-key="${key}"] rect.hit`).boundingBox())!;
+}
+/** Press, move in steps, release: a drag as a hand does it. */
+export async function dragMouse(page: Page, from: { x: number; y: number }, to: { x: number; y: number }, opts: { shift?: boolean; hold?: () => Promise<void> } = {}) {
+  await page.mouse.move(from.x, from.y);
+  if (opts.shift) await page.keyboard.down('Shift');
+  await page.mouse.down();
+  for (let i = 1; i <= 12; i++) await page.mouse.move(from.x + ((to.x - from.x) * i) / 12, from.y + ((to.y - from.y) * i) / 12);
+  if (opts.hold) await opts.hold();
+  await page.mouse.up();
+  if (opts.shift) await page.keyboard.up('Shift');
 }

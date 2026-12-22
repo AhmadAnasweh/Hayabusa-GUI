@@ -31,7 +31,11 @@ export const EDGE_FILES = {
   duplicates: 'duplicates.jsonl',
   years: 'years.jsonl',
   colleague: 'colleague-standard.csv',
+  defender: 'defender.jsonl',
 };
+
+/** Threat names of the Defender detections in `defender.jsonl`, by time. */
+export const THREATS = ['Exploit:Script/IISNemes.A!gen', 'Backdoor:ASPX/Chopper.F!dha', 'Trojan:Win32/Wacatac.B!ml'];
 
 export function makeEdgeData(dir: string) {
   fs.mkdirSync(dir, { recursive: true });
@@ -109,4 +113,19 @@ export function makeEdgeData(dir: string) {
     '2024-02-10 10:02:00.000 +01:00,Security Log Cleared,high,FIN-SRV02,Security,1102,9004,SubjectUserName: adm-l.meyer,-,Evas,T1070.001,logclear.yml,C:\\evidence\\FIN-SRV02\\Security.evtx',
   ];
   w(EDGE_FILES.colleague, col.join('\r\n') + '\r\n');
+  // Microsoft Defender detections on a mail server: the rule title says "antivirus alert", the threat name is in
+  // Details (event 1116) or only in the event itself (1117); the last one is no antivirus detection
+  const av = (ts: string, title: string, level: string, eid: number, rec: number, threat: string, file: string, inDetails = true) =>
+    line(alert(ts, title, level, 'EXCH01.corp.example', eid, rec, {
+      Channel: 'Microsoft-Windows-Windows Defender/Operational', Provider: 'Microsoft-Windows-Windows Defender', MitreTactics: ['Persis'], MitreTags: ['T1505.003'], RuleID: `00000000-0000-0000-0000-00000000${1000 + rec}`,
+      Details: inDetails ? { Threat: threat, Severity: 'Severe', Type: 'Exploit', User: 'CORP\\svc-exch', Path: file, Proc: 'C:\\Windows\\System32\\inetsrv\\w3wp.exe' } : { User: 'CORP\\svc-exch' },
+      AllFieldInfo: { 'Threat Name': threat, 'Threat ID': 2147000000 + rec, 'Detection User': 'CORP\\svc-exch', Path: file, 'Source Name': 'AMSI', SubjectUserSid: 'S-1-5-21-1111111111-2222222222-3333333333-1105' },
+      EvtxFile: 'C:\\evidence\\ACME-Corp\\EXCH01\\Defender.evtx',
+    }));
+  w(EDGE_FILES.defender, [
+    av('2024-03-05T02:11:09.500000Z', 'Defender Alert (Severe)', 'critical', 1116, 1, THREATS[0], 'file:_C:\\inetpub\\wwwroot\\aspnet_client\\x.aspx'),
+    av('2024-03-05T02:12:30.000000Z', 'Defender Alert (Severe)', 'critical', 1116, 2, THREATS[1], 'file:_C:\\inetpub\\wwwroot\\aspnet_client\\s.aspx'),
+    av('2024-03-05T02:12:31.000000Z', 'Antivirus Web Shell Detection', 'high', 1117, 3, THREATS[2], 'file:_C:\\Windows\\Temp\\d.exe', false),
+    line(alert('2024-03-05T02:20:00.000000Z', 'Suspicious Process By Web Server Process', 'high', 'EXCH01.corp.example', 4688, 4, { MitreTactics: ['Exec'], RuleID: '00000000-0000-0000-0000-000000002000' })),
+  ].join('\n') + '\n');
 }
