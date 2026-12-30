@@ -16,7 +16,7 @@ const keep = process.argv.includes('--keep-case');
 const W = 1280, H = 760;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const SHOWN = [[EVIDENCE, 'D:\\Evidence'], [CASES, 'D:\\Cases'], [path.join(ROOT, 'dist'), 'C:\\Tools\\Hayabusa-GUI']];
+const SHOWN = [[EVIDENCE, 'D:\\Evidence'], [CASES, 'D:\\Cases'], [path.dirname(EXE), 'C:\\Tools\\Hayabusa-GUI']];
 const js = (s) => JSON.stringify(s).slice(1, -1); // as written inside JSON
 const toReal = (s) => SHOWN.reduce((t, [real, shown]) => t.split(js(shown)).join(js(real)), s);
 const toShown = (s) => SHOWN.reduce((t, [real, shown]) => t.split(js(real)).join(js(shown)), s);
@@ -107,7 +107,7 @@ const toShown = (s) => SHOWN.reduce((t, [real, shown]) => t.split(js(real)).join
   // ---------- 2. case and analysis
   await page.goto(url);
   await page.locator('.shell').waitFor();
-  await page.evaluate(() => fetch('/api/ui.set', { method: 'POST', headers: { 'content-type': 'application/json', 'x-hg-token': document.querySelector('meta[name="hg-token"]').content }, body: JSON.stringify({ scope: 'global', patch: { onboarded: true } }) }));
+  await page.evaluate(() => fetch('/api/ui.set', { method: 'POST', headers: { 'content-type': 'application/json', 'x-hg-token': document.querySelector('meta[name="hg-token"]').content }, body: JSON.stringify({ scope: 'global', patch: { onboarded: true, hints: { off: true, closed: [] } } }) }));
   await page.reload();
   await page.locator('.shell').waitFor();
   await sleep(700);
@@ -174,7 +174,7 @@ const toShown = (s) => SHOWN.reduce((t, [real, shown]) => t.split(js(real)).join
   // ---------- 4. mark
   say(4, 'Right-click a detection and mark its attack phase. It goes on the timeline by itself.');
   await click(pane().locator('.rt .row[data-row="1"] .c').nth(6), { button: 'right', hold: 700 });
-  { const [x, y] = await mid(menu('Mark as phase')); await glide(x, y, 3); await sleep(300); await frame(450); }
+  { const [x, y] = await mid(menu('Add to timeline with a phase')); await glide(x, y, 3); await sleep(300); await frame(450); }
   await click(menu('Credential Access'), { hold: 900 });
   // the rest of the story, marked the same way (through the same calls the menu makes)
   const story = [
