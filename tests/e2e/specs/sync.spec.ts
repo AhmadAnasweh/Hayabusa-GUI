@@ -3,7 +3,8 @@
 // page, or one panel of the Hayabusa Timeline) that stay in sync, and their position and size are remembered.
 import { test, expect, Hg } from '../lib/fixtures';
 import type { Page } from '@playwright/test';
-import { search, hitCount, row, menuPick } from '../lib/ui';
+import { search, hitCount, row, menuPick, WITH_PHASE, pickTheme } from '../lib/ui';
+import { COUNTS } from '../lib/data';
 
 async function paneOf(p: Page, view: string) {
   await p.locator(`nav button[data-view="${view}"]`).click();
@@ -16,7 +17,7 @@ test.describe('Global sync and multi-window', () => {
   test('range, query, filters and marks changed in one tab appear in the other tab and on every page', async ({ hg }) => {
     const B = await hg.newPage();
     const bSearch = await paneOf(B, 'search');
-    await expect(bSearch.getByTestId('hit-count')).toContainText('40,653');
+    await expect(bSearch.getByTestId('hit-count')).toContainText(COUNTS.all.toLocaleString('en-US'));
     // A: time range by preset on the Detection timeline
     const a = await hg.view('timeline');
     const t0 = Date.now();
@@ -30,7 +31,7 @@ test.describe('Global sync and multi-window', () => {
     await a.getByRole('button', { name: 'All', exact: true }).click();
     await search(hg, 'Level:high');
     await expect(bSearch.getByTestId('query-input')).toHaveValue('Level:high');
-    await expect(bSearch.getByTestId('hit-count')).toContainText('5,698');
+    await expect(bSearch.getByTestId('hit-count')).toContainText(COUNTS.high.toLocaleString('en-US'));
     // B: a filter pill -> A
     await bSearch.getByTestId('add-filter').click();
     const dlg = B.getByRole('dialog', { name: 'Add filter' });
@@ -42,14 +43,14 @@ test.describe('Global sync and multi-window', () => {
     await expect(bSearch.getByTestId('hit-count')).toContainText(n.toLocaleString('en-US'));
     // A: a mark -> B's Search row and Hayabusa Timeline
     await row(hg, 0).locator('.c.ts').click({ button: 'right' });
-    await menuPick(hg.page, ['Mark as phase', 'Privilege Escalation']);
+    await menuPick(hg.page, [WITH_PHASE, 'Privilege Escalation']);
     await expect(B.locator('.pane.active .rt .row[data-row="0"] .pb')).toHaveText('Privilege Escalation');
     const bInv = await paneOf(B, 'investigation');
     await expect(bInv.getByTestId('tl-count')).toHaveText('1 detection');
     await hg.shot('tab-a');
     await B.screenshot({ path: test.info().outputPath('tab-b.png') });
     // theme and time zone are global too
-    await hg.page.locator('header').getByRole('button', { name: 'Light', exact: true }).click();
+    await pickTheme(hg.page, 'win11-light');
     await expect(B.locator('html')).toHaveAttribute('data-theme', 'light');
     await B.close();
   });
@@ -70,7 +71,7 @@ test.describe('Global sync and multi-window', () => {
     await pq.press('Escape');
     await pq.press('Enter');
     await expect(hg.pane().getByTestId('query-input')).toHaveValue('Level:high');
-    await expect(hg.pane().getByTestId('hit-count')).toContainText('5,698');
+    await expect(hg.pane().getByTestId('hit-count')).toContainText(COUNTS.high.toLocaleString('en-US'));
     await pop.screenshot({ path: test.info().outputPath('detached-search.png') });
     // its geometry is saved (every 2.5 s and on close)
     await expect.poll(async () => (await hg.api('ui.get')).global.windows?.['search-page']?.w ?? 0, { timeout: 15_000 }).toBeGreaterThan(200);
@@ -104,7 +105,7 @@ test.describe('Global sync and multi-window', () => {
     const first = list.getByRole('listbox', { name: 'Detections' }).locator('[role="option"]').first();
     await expect(list.getByTestId('list-count')).not.toContainText('…');
     await first.click({ button: 'right' });
-    await menuPick(list, ['Mark as phase', 'Exfiltration']);
+    await menuPick(list, [WITH_PHASE, 'Exfiltration']);
     await expect(builder.getByTestId('tl-count')).toHaveText('1 detection');
     await expect(inv.getByTestId('tl-count')).toHaveText('1 detection');
     // layout change in the main page -> detached timeline

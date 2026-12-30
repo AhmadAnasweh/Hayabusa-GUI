@@ -5,8 +5,10 @@
 import { test, expect, Page } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
-import { WORK, GOLDEN, HOME, startLauncher, quitInstance, freshUrl, instance, isRunning, copyDir, sleep, SLOT } from '../lib/env';
+import { WORK, HOME, startLauncher, quitInstance, freshUrl, instance, isRunning, copyDir, sleep, SLOT } from '../lib/env';
 import { signIn } from '../lib/http';
+import { SMALL_CASE } from '../lib/data';
+import { pickTheme } from '../lib/ui';
 import { waitReady } from '../lib/fixtures';
 
 const PHOME = path.join(WORK, `e2e-persist-home${SLOT}`);
@@ -51,7 +53,7 @@ test.describe('Persistence and defaults', () => {
     await quitInstance(PHOME);
     fs.rmSync(PHOME, { recursive: true, force: true });
     fs.rmSync(path.dirname(PCASE), { recursive: true, force: true });
-    copyDir(path.join(GOLDEN, 'FAKELAB.case'), PCASE);
+    copyDir(SMALL_CASE, PCASE);
     await launch();
     const s = await signIn(await freshUrl(PHOME));
     await s.call('ui.set', { scope: 'global', patch: { onboarded: true } });
@@ -63,7 +65,7 @@ test.describe('Persistence and defaults', () => {
   test('the whole state comes back after Quit and a new start', async ({ page }) => {
     test.skip(test.info().project.name !== 'chrome', 'one instance, one run');
     await open(page);
-    await page.locator('header').getByRole('button', { name: 'Light', exact: true }).click();
+    await pickTheme(page, 'win11-light');
     await page.locator('header').getByRole('button', { name: 'Local', exact: true }).click();
     let pane = await runQuery(page, 'Level:high');
     await pane.getByTestId('add-filter').click();
@@ -74,15 +76,15 @@ test.describe('Persistence and defaults', () => {
     await pane.getByRole('complementary', { name: 'Fields' }).getByRole('button', { name: 'Add column Channel' }).click();
     // a mark and a free-text entry
     await pane.locator('.rt .row[data-row="0"] .c.ts').click({ button: 'right' });
-    await page.getByTestId('context-menu').locator('button[role="menuitem"]', { hasText: 'Mark as phase' }).hover();
+    await page.getByTestId('context-menu').locator('button[role="menuitem"]', { hasText: 'Add to timeline with a phase' }).hover();
     await page.locator('.ctx.sub button[role="menuitem"]', { hasText: /^\s*Execution\s*$/ }).click();
     pane = await view(page, 'investigation');
     await pane.getByTestId('layout-boxes').click();
-    await pane.getByRole('button', { name: '+ Entry' }).click();
-    const ed = page.getByRole('dialog', { name: 'Add timeline entry' });
-    await ed.getByLabel('Title').fill('Phishing mail received');
-    await ed.getByRole('button', { name: 'Add' }).click();
-    await expect(pane.getByTestId('tl-count')).toHaveText('1 detection + 1 note');
+    await pane.getByTestId('add-custom').click();
+    const ed = page.getByRole('dialog', { name: 'Add a custom event' });
+    await ed.getByLabel('What happened').fill('Phishing mail received');
+    await ed.getByTestId('custom-save').click();
+    await expect(pane.getByTestId('tl-count')).toHaveText('1 detection + 1 custom event');
     await pane.locator('input.w').fill('1000');
     // a time range, last page: Detection timeline
     pane = await view(page, 'timeline');
@@ -116,7 +118,7 @@ test.describe('Persistence and defaults', () => {
     const expHits = (await (await signIn(await freshUrl(PHOME))).call('discover.search', { query: st.search.query, lang: st.search.lang, filters: st.search.filters, from_ts: st.range.from, to_ts: st.range.to, offset: 0, limit: 1, tz_offset_min: 0 })).total;
     await expect(s2.getByTestId('hit-count')).toContainText(expHits.toLocaleString('en-US'));
     const i2 = await view(p2, 'investigation');
-    await expect(i2.getByTestId('tl-count')).toHaveText('1 detection + 1 note');
+    await expect(i2.getByTestId('tl-count')).toHaveText('1 detection + 1 custom event');
     await expect(i2.getByTestId('layout-boxes')).toHaveClass(/on/);
     await expect(i2.locator('input.w')).toHaveValue('1000');
     await p2.screenshot({ path: test.info().outputPath('after-relaunch.png') });
@@ -129,7 +131,7 @@ test.describe('Persistence and defaults', () => {
     test.skip(test.info().project.name !== 'chrome', 'one instance, one run');
     await open(page);
     // baseline
-    await page.locator('header').getByRole('button', { name: 'Dark', exact: true }).click();
+    await pickTheme(page, 'classic-dark');
     await page.locator('header').getByRole('button', { name: 'UTC', exact: true }).click();
     let pane = await runQuery(page, 'EventID:4688');
     await pane.getByRole('button', { name: 'Change all filters' }).click();
@@ -145,7 +147,7 @@ test.describe('Persistence and defaults', () => {
     expect(saved.case.search.query).toBe('EventID:4688');
 
     // change everything
-    await page.locator('header').getByRole('button', { name: 'Light', exact: true }).click();
+    await pickTheme(page, 'win11-light');
     await page.locator('header').getByRole('button', { name: 'Local', exact: true }).click();
     await runQuery(page, 'Level:crit');
     pane = await view(page, 'investigation');
@@ -191,11 +193,11 @@ test.describe('Persistence and defaults', () => {
     for (let k = 0; k < 4; k++) {
       const p = await ctx.newPage();
       await open(p);
-      await p.locator('header').getByRole('button', { name: k % 2 ? 'Light' : 'Dark', exact: true }).click();
+      await pickTheme(p, k % 2 ? 'classic-light' : 'glow');
       await p.close();
     }
     await sleep(800);
-    expect((await caseUi()).global.theme).toBe('light');
+    expect((await caseUi()).global.themeId).toBe('classic-light');
     expect(() => JSON.parse(fs.readFileSync(g, 'utf8'))).not.toThrow();
   });
 });

@@ -282,9 +282,15 @@ test.describe('Launcher', () => {
       expect(ms).toBeGreaterThanOrEqual(0);
       // the tab signed in and called the API
       await waitFor('API calls in the log', () => /api \S+ ok/.test(logText(h)), 20_000);
-      // a second start opens another signed-in tab of the same instance
+      // a second start opens another signed-in tab of the same instance: it loads its state too
+      const loaded = () => (logText(h).match(/api ui\.get ok/g) ?? []).length;
+      const before = loaded();
+      expect(before).toBeGreaterThan(0);
       await launch(h, { browser: true, env, tag: 'second' });
-      await waitFor('two tabs connected', async () => (await control(h, 'ping')).clients >= 2, 60_000);
+      await waitFor('the second tab is signed in and loads', () => loaded() > before, 60_000);
+      // all tabs of a browser share one live connection (a browser has only six to one address)
+      await sleep(1500);
+      expect((await control(h, 'ping')).clients).toBe(1);
       // "closing the tab": the browser ends abruptly
       killProfile(profile);
       await waitFor('tabs disconnected', async () => (await control(h, 'ping')).clients === 0, 30_000);

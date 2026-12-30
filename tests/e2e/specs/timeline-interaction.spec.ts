@@ -22,7 +22,7 @@ const fmtUtc = (us: number) => new Date(Math.floor(us / 1000)).toISOString().sli
 
 /** The view has settled: nothing loading and the drawing no longer changes. */
 async function settle(hg: Hg): Promise<TL> {
-  await expect(hg.pane().locator('.toolbar .mut.small', { hasText: 'loading' })).toHaveCount(0, { timeout: 30_000 });
+  await expect(hg.pane().locator('.toolbar .mut.small', { hasText: 'loading' })).toBeHidden({ timeout: 30_000 }); // it keeps its place: nothing moves when it comes and goes
   let prev = '';
   for (let i = 0; i < 60; i++) {
     const t = await tl(hg.page);

@@ -78,7 +78,7 @@ edge('sameSecond', '3,000 alerts in the same second, 500 at the same microsecond
   await hg.view('search');
   await hg.pane().getByRole('button', { name: 'Mark all results…' }).click();
   await hg.page.getByTestId('context-menu').locator('button[role="menuitem"]', { hasText: 'Add all to timeline' }).click();
-  await expect(hg.page.locator('.toast.ok')).toContainText('3000 detections');
+  await expect(hg.page.getByTestId('tiny-note')).toContainText('3,000 alerts added to the timeline');
   const inv = await hg.view('investigation');
   await expect(inv.getByTestId('tl-count')).toHaveText('3000 detections');
   await inv.getByLabel('group repeats').check();

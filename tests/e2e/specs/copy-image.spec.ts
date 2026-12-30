@@ -60,7 +60,9 @@ test.describe('Copy image and exports', () => {
     test.setTimeout(600_000);
     const picks = await seed(hg);
     const pane = await hg.view('investigation');
-    await expect(pane.getByTestId('tl-count')).toHaveText('5 detections + 1 note');
+    await expect(pane.getByTestId('tl-count')).toHaveText('5 detections + 1 custom event');
+    // on the screen as in the picture (with "fit to window" the screen follows the panel, the picture the image width)
+    await pane.getByTestId('tl-fit').uncheck();
     const out = path.join(SHOTS, test.info().project.name, 'copy-image');
     fs.mkdirSync(out, { recursive: true });
     const host = picks[0].Host as string;
@@ -109,7 +111,7 @@ test.describe('Copy image and exports', () => {
   test('Save PNG, Save SVG, Markdown and Word files; investigation JSON export and import', async ({ hg }) => {
     await seed(hg);
     const pane = await hg.view('investigation');
-    await expect(pane.getByTestId('tl-count')).toHaveText('5 detections + 1 note');
+    await expect(pane.getByTestId('tl-count')).toHaveText('5 detections + 1 custom event');
     const png = await exportTimeline(hg, 'mine', 'png');
     expect(png.name).toMatch(/\.png$/);
     expect(png.buf.subarray(1, 4).toString()).toBe('PNG');
@@ -147,7 +149,7 @@ test.describe('Copy image and exports', () => {
     await hg.page.getByTestId('import-json').click();
     await (await chooser).setFiles(file);
     await expect(hg.page.locator('.toast.ok')).toContainText('6 marks matched'.replace('6', String(before.marks.length)));
-    await expect(pane.getByTestId('tl-count')).toHaveText('5 detections + 1 note');
+    await expect(pane.getByTestId('tl-count')).toHaveText('5 detections + 1 custom event');
     const after = await hg.api('inv.list');
     expect(after.marks.map((m: any) => [m.alert_id, m.phase]).sort()).toEqual(before.marks.map((m: any) => [m.alert_id, m.phase]).sort());
   });

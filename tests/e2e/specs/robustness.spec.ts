@@ -5,8 +5,9 @@ import { test, expect, Page, Browser } from '@playwright/test';
 import * as fs from 'fs';
 import * as net from 'net';
 import * as path from 'path';
-import { WORK, GOLDEN, HOME, startLauncher, quitInstance, freshUrl, instance, isRunning, copyDir, sleep, SLOT } from '../lib/env';
+import { WORK, HOME, startLauncher, quitInstance, freshUrl, instance, isRunning, copyDir, sleep, SLOT } from '../lib/env';
 import { signIn } from '../lib/http';
+import { SMALL, SMALL_CASE } from '../lib/data';
 import { waitReady } from '../lib/fixtures';
 
 const RHOME = path.join(WORK, `e2e-robust-home${SLOT}`);
@@ -38,7 +39,7 @@ test.describe('Robustness', () => {
     await quitInstance(RHOME);
     fs.rmSync(RHOME, { recursive: true, force: true });
     fs.rmSync(path.dirname(RCASE), { recursive: true, force: true });
-    copyDir(path.join(GOLDEN, 'FAKELAB.case'), RCASE);
+    copyDir(SMALL_CASE, RCASE);
     await launch();
     await (await signIn(await freshUrl(RHOME))).call('ui.set', { scope: 'global', patch: { onboarded: true } });
   });
@@ -62,7 +63,7 @@ test.describe('Robustness', () => {
     await open(p2);
     await expect(p2.getByTestId('session-ended')).toHaveCount(0);
     await view(p2, 'search');
-    await expect(p2.locator('.pane.active').getByTestId('hit-count')).toContainText('97');
+    await expect(p2.locator('.pane.active').getByTestId('hit-count')).toContainText(String(SMALL.all));
     await p2.close();
   });
 
@@ -76,11 +77,12 @@ test.describe('Robustness', () => {
     await input.fill('Level:high');
     await input.press('Escape');
     await input.press('Enter');
-    await expect(page.locator('.toast.error')).toContainText('simulated failure');
+    await expect(pane.getByTestId('no-answer')).toContainText('simulated failure'); // in the place of the answer, until there is one
+    await expect(pane.getByTestId('hit-count')).toHaveText('no answer');
     await page.screenshot({ path: test.info().outputPath('api-error.png') });
     await page.unroute('**/api/discover.search');
     await input.press('Enter');
-    await expect(pane.getByTestId('hit-count')).toContainText('36');
+    await expect(pane.getByTestId('hit-count')).toContainText(String(SMALL.high));
     // a dropped connection for one request
     await page.route('**/api/discover.field_stats', (r) => r.abort('connectionreset'));
     await pane.getByRole('complementary', { name: 'Fields' }).locator('button.fn').filter({ has: page.locator('.nm').getByText('Computer', { exact: true }) }).first().click();
@@ -104,7 +106,7 @@ test.describe('Robustness', () => {
       await input.press('Enter', { noWaitAfter: true });
     }
     await expect(input).toHaveValue('Level:high');
-    await expect(pane.getByTestId('hit-count')).toContainText('36', { timeout: 30_000 });
+    await expect(pane.getByTestId('hit-count')).toContainText(String(SMALL.high), { timeout: 30_000 });
     const s = await signIn(await freshUrl(RHOME));
     const [r] = (await s.call('discover.search', { query: 'Level:high', lang: 'kql', filters: [], offset: 0, limit: 1 })).rows;
     for (let k = 0; k < 20; k++) await s.call('inv.mark', { ids: [r.id], phase: k % 2 ? 'Execution' : null });

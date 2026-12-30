@@ -93,17 +93,17 @@ test.describe('Dynamic Hayabusa Timeline', () => {
 
     // a free-text entry before everything (UI dialog)
     const add = async (ts: string, title: string, phase: string, host = '') => {
-      await pane.getByRole('button', { name: '+ Entry' }).click();
-      const dlg = hg.page.getByRole('dialog', { name: /timeline entry/ });
+      await pane.getByTestId('add-custom').click();
+      const dlg = hg.page.getByRole('dialog', { name: /custom event/ });
       await dlg.getByLabel(/^Time/).fill(ts);
       if (phase) await dlg.getByLabel('Phase').selectOption(phase);
-      await dlg.getByLabel('Title').fill(title);
-      await dlg.getByLabel('Host').fill(host);
-      await dlg.getByRole('button', { name: /^(Add|Save)$/ }).click();
+      await dlg.getByLabel('What happened').fill(title);
+      await dlg.getByLabel('Computer').fill(host);
+      await dlg.getByTestId('custom-save').click();
       await expect(dlg).toHaveCount(0);
     };
     await add(fmt(A.ts - 3600e6), 'Phishing mail with invoice.docm received', 'Initial Access', 'MAIL01');
-    await count(hg, '2 detections + 1 note');
+    await count(hg, '2 detections + 1 custom event');
     let es = await tlEntries(hg.page);
     const manual = (await hg.api('inv.list')).manual as any[];
     const m1 = `m${manual[0].id}`;
@@ -118,8 +118,8 @@ test.describe('Dynamic Hayabusa Timeline', () => {
     expect(order(es).at(-1)).toBe(m2);
     // edit the first one's time to after B: it moves to the end of the dated entries
     await pane.locator(`[data-testid="timeline-svg"] g.it.entry[data-key="${m1}"]`).click({ button: 'right' });
-    await menuPick(hg.page, ['Edit time, host…']);
-    const dlg = hg.page.getByRole('dialog', { name: 'Edit timeline entry' });
+    await menuPick(hg.page, ['Edit the custom event…']);
+    const dlg = hg.page.getByRole('dialog', { name: 'Edit custom event' });
     await dlg.getByLabel(/^Time/).fill(fmt(B.ts + 60e6));
     await dlg.getByRole('button', { name: 'Save' }).click();
     await expect.poll(async () => order(await tlEntries(hg.page))).toEqual([`a${A.id}`, `a${B.id}`, m1, m2]);
@@ -142,7 +142,7 @@ test.describe('Dynamic Hayabusa Timeline', () => {
     // a new event earlier than everything still goes first; the pinned one keeps its place relative to B
     const E = rows[0];
     await hg.api('inv.mark', { ids: [E.id], phase: 'Initial Access' });
-    await count(hg, '3 detections + 2 notes');
+    await count(hg, '3 detections + 2 custom events');
     es = await tlEntries(hg.page);
     expect(order(es).slice(0, 3)).toEqual([`a${E.id}`, `a${B.id}`, `a${A.id}`]);
     // unpin: back to its time

@@ -7,7 +7,7 @@ import * as path from 'path';
 import { test, expect, Hg } from '../lib/fixtures';
 import { CASES, DATA } from '../lib/env';
 import { EDGE_FILES, makeEdgeData } from '../lib/edge-data';
-import { search, row, menuPick, answerDialog, marks, tlEntries, tlBoxes, hitCount, revealLane, exportTimeline } from '../lib/ui';
+import { search, row, menuPick, answerDialog, marks, tlEntries, tlBoxes, hitCount, revealLane, exportTimeline, WITH_PHASE } from '../lib/ui';
 
 const qv = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
 
@@ -36,18 +36,18 @@ test.describe('Scenarios', () => {
     // lead: the high / critical detections of the host
     await search(hg, `Computer:${H} and Level >= high`);
     await hg.shot('lead-high-and-critical-on-the-host');
-    await markRule(hg, H, 'HTML Help HH.EXE Suspicious Child Process', ['Mark as phase', 'Initial Access']);
-    await markRule(hg, H, 'Cscript/Wscript Uncommon Script Extension Execution', ['Mark as phase', 'Execution']);
-    await markRule(hg, H, 'File Download Via Bitsadmin To A Suspicious Target Folder', ['Mark as phase', 'C2']);
-    await markRule(hg, H, 'Sticky Key Like Backdoor Usage - Registry', ['Mark as phase', 'Persistence']);
+    await markRule(hg, H, 'HTML Help HH.EXE Suspicious Child Process', [WITH_PHASE, 'Initial Access']);
+    await markRule(hg, H, 'Cscript/Wscript Uncommon Script Extension Execution', [WITH_PHASE, 'Execution']);
+    await markRule(hg, H, 'File Download Via Bitsadmin To A Suspicious Target Folder', [WITH_PHASE, 'C2']);
+    await markRule(hg, H, 'Sticky Key Like Backdoor Usage - Registry', [WITH_PHASE, 'Persistence']);
     // pivot: ±5 minutes on the same computer around the backdoor -> the hive dump right next to it
     await row(hg, 0).locator('.c.ts').click({ button: 'right' });
     await menuPick(hg.page, ['Pivot', '±5 minutes on the same computer']);
     await hitCount(hg);
     await hg.shot('pivot-5-minutes-around-the-backdoor');
-    await markRule(hg, H, 'Dumping of Sensitive Hives Via Reg.EXE', ['Mark as phase', 'Credential Access']);
+    await markRule(hg, H, 'Dumping of Sensitive Hives Via Reg.EXE', [WITH_PHASE, 'Credential Access']);
     await hg.api('ui.set', { scope: 'case', patch: { range: null } });
-    await markRule(hg, H, 'HackTool - Potential Impacket Lateral Movement Activity', ['Mark as phase', 'Lateral Movement']);
+    await markRule(hg, H, 'HackTool - Potential Impacket Lateral Movement Activity', [WITH_PHASE, 'Lateral Movement']);
     await markRule(hg, H, 'Sticky Key Like Backdoor Usage - Registry', ['Verdict', /Malicious/]);
     await row(hg, 0).locator('.c.ts').click({ button: 'right' });
     await menuPick(hg.page, [/^(Add|Edit) note…$/]);
@@ -89,11 +89,11 @@ test.describe('Scenarios', () => {
     await tl.getByRole('button', { name: 'Open in Search' }).click();
     await expect(hg.page.locator('.pane.active[data-view="search"]')).toBeVisible();
     await hg.api('ui.set', { scope: 'case', patch: { range: null } });
-    await markRule(hg, H, 'CobaltStrike Service Installations - System', ['Mark as phase', 'Persistence']);
-    await markRule(hg, H, 'Meterpreter or Cobalt Strike Getsystem Service Installation - System', ['Mark as phase', 'Privilege Escalation']);
+    await markRule(hg, H, 'CobaltStrike Service Installations - System', [WITH_PHASE, 'Persistence']);
+    await markRule(hg, H, 'Meterpreter or Cobalt Strike Getsystem Service Installation - System', [WITH_PHASE, 'Privilege Escalation']);
     const n = await markRule(hg, H, 'HackTool - Mimikatz Execution', ['Credential Access'], { all: true });
     expect(n).toBe(20);
-    await markRule(hg, H, 'Log Cleared', ['Mark as phase', 'Defense Evasion']);
+    await markRule(hg, H, 'Log Cleared', [WITH_PHASE, 'Defense Evasion']);
     const inv = await hg.view('investigation');
     await expect(inv.getByTestId('tl-count')).toContainText('detections');
     await inv.getByLabel('group repeats').check();
@@ -117,11 +117,11 @@ test.describe('Scenarios', () => {
     await search(hg, '"lsass"');
     await hg.pane().getByRole('complementary', { name: 'Fields' }).locator('button.fn').filter({ has: hg.page.locator('.nm').getByText('Computer', { exact: true }) }).first().click();
     await hg.shot('lsass-keyword-computers');
-    await markRule(hg, H, 'Successful Overpass the Hash Attempt', ['Mark as phase', 'Lateral Movement']);
-    await markRule(hg, H, 'HackTool - Mimikatz Kirbi File Creation', ['Mark as phase', 'Credential Access']);
-    await markRule(hg, H, 'Lsass Memory Dump via Comsvcs DLL', ['Mark as phase', 'Credential Access']);
-    await markRule(hg, H, 'Important Log File Cleared', ['Mark as phase', 'Defense Evasion']);
-    await markRule(hg, H, 'Deletion of Volume Shadow Copies via WMI with PowerShell - PS Script', ['Mark as phase', 'Impact']);
+    await markRule(hg, H, 'Successful Overpass the Hash Attempt', [WITH_PHASE, 'Lateral Movement']);
+    await markRule(hg, H, 'HackTool - Mimikatz Kirbi File Creation', [WITH_PHASE, 'Credential Access']);
+    await markRule(hg, H, 'Lsass Memory Dump via Comsvcs DLL', [WITH_PHASE, 'Credential Access']);
+    await markRule(hg, H, 'Important Log File Cleared', [WITH_PHASE, 'Defense Evasion']);
+    await markRule(hg, H, 'Deletion of Volume Shadow Copies via WMI with PowerShell - PS Script', [WITH_PHASE, 'Impact']);
     for (const r of ['Lsass Memory Dump via Comsvcs DLL', 'Successful Overpass the Hash Attempt']) await markRule(hg, H, r, ['Verdict', /Malicious/]);
     const inv = await hg.view('investigation');
     await inv.getByTestId('layout-boxes').click();
@@ -147,21 +147,21 @@ test.describe('Scenarios', () => {
       await q.press('Enter');
       await expect(inv.getByTestId('list-count')).not.toHaveText('0 in range');
       await inv.getByRole('listbox', { name: 'Detections' }).locator('[role="option"]').first().click({ button: 'right' });
-      await menuPick(hg.page, ['Mark as phase', phase]);
+      await menuPick(hg.page, [WITH_PHASE, phase]);
     };
     await markFromList('HackTool - CrackMapExec Execution Patterns', 'Execution');
     await markFromList('SMB Create Remote File Admin Share', 'Lateral Movement');
     await markFromList('Possible Impacket SecretDump Remote Activity', 'Credential Access');
     await markFromList('Hidden User Account Created', 'Persistence');
     // a free-text entry from the firewall log, pinned at the top of its day
-    await inv.getByRole('button', { name: '+ Entry' }).click();
-    const dlg = hg.page.getByRole('dialog', { name: 'Add timeline entry' });
+    await inv.getByTestId('add-custom').click();
+    const dlg = hg.page.getByRole('dialog', { name: 'Add a custom event' });
     await dlg.getByLabel(/^Time/).fill('2021-04-22 08:00:00');
     await dlg.getByLabel('Phase').selectOption('Initial Access');
-    await dlg.getByLabel('Title').fill('Firewall: SMB (445) from 10.0.2.17 to FS03VULN allowed');
-    await dlg.getByLabel('Host').fill('FS03VULN');
-    await dlg.getByRole('button', { name: 'Add' }).click();
-    await expect(inv.getByTestId('tl-count')).toContainText('+ 1 note');
+    await dlg.getByLabel('What happened').fill('Firewall: SMB (445) from 10.0.2.17 to FS03VULN allowed');
+    await dlg.getByLabel('Computer').fill('FS03VULN');
+    await dlg.getByTestId('custom-save').click();
+    await expect(inv.getByTestId('tl-count')).toContainText('+ 1 custom event');
     const es = await tlEntries(hg.page);
     expect(es[0].label).toContain('Firewall');
     await hg.shot('timeline-with-analyst-entry');
@@ -187,7 +187,8 @@ test.describe('Scenarios', () => {
     await f.getByLabel('Choose where to save it…: path').press('Enter');
     await f.getByLabel('Add results file(s)…: path').fill(path.join(DATA, EDGE_FILES.colleague));
     await f.getByLabel('Add results file(s)…: path').press('Enter');
-    await hg.shot('import-form');
+    // only this form: the one beside it names the drives of the computer the test runs on
+    await hg.shot('import-form', { el: f.getByLabel('Name of the imported case').locator('xpath=ancestor::div[.//h3][1]') });
     await f.getByTestId('import-new').click();
     await expect(hg.page.locator('header .casechip')).toContainText('Colleague import', { timeout: 120_000 });
     await expect(hg.page.locator('header', { hasText: 'Indexing' })).toHaveCount(0, { timeout: 120_000 });
@@ -200,8 +201,8 @@ test.describe('Scenarios', () => {
       await expect(sug).toBeVisible();
       await sug.click();
     }
-    const m = await marks(hg);
-    expect(Object.values(m).filter((x: any) => x.phase).length).toBe(7);
+    // the last ones may still be on their way (they are saved one after the other, and a hard disk takes its time)
+    await expect.poll(async () => Object.values(await marks(hg)).filter((x: any) => x.phase).length).toBe(7);
     const inv = await hg.view('investigation');
     await expect(inv.getByTestId('tl-count')).toHaveText('7 detections');
     await inv.getByTestId('layout-boxes').click();

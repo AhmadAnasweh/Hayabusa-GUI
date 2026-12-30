@@ -4,7 +4,8 @@ import * as path from 'path';
 import { test, expect, Hg } from '../lib/fixtures';
 import { CASES, DATA, ROOT, importEdgeCase } from '../lib/env';
 import { EDGE_FILES, THREATS, makeEdgeData } from '../lib/edge-data';
-import { exportTimeline, expectToast, menuPick, search, hitCount, submitAndWait } from '../lib/ui';
+import { DEMO } from '../lib/data';
+import { exportTimeline, expectToast, menuPick, search, hitCount, submitAndWait, WITH_PHASE } from '../lib/ui';
 import * as fs from 'fs';
 
 if (!fs.existsSync(path.join(DATA, EDGE_FILES.defender))) makeEdgeData(DATA);
@@ -37,7 +38,7 @@ test.describe('antivirus detections', () => {
     const s = await hg.view('search');
     await s.locator('.rt .row', { hasText: THREATS[2] }).click({ button: 'right' });
     await menuPick(hg.page, ['Open details']);
-    await expect(hg.page.locator('.pane.active.with-detail')).toContainText('Threat name');
+    await expect(hg.page.locator('.pane.active.with-detail')).toContainText('Threat found');
     await expect(hg.page.locator('.pane.active.with-detail')).toContainText(THREATS[2]);
     // the option
     const i2 = await hg.view('investigation');
@@ -55,7 +56,7 @@ test.describe('antivirus detections', () => {
     await hg.api('inv.manual_set', { ts: rows[0].ts - 60e6, title: 'Exchange admin reported a slow server', note: 'phone call' });
     await hg.api('inv.box_note', { phase: 'Persistence', note: 'two shells' });
     const pane = await hg.view('investigation');
-    await expect(pane.getByTestId('tl-count')).toHaveText('3 detections + 1 note');
+    await expect(pane.getByTestId('tl-count')).toHaveText('3 detections + 1 custom event');
     await pane.getByTestId('tl-export').click();
     const dlg = hg.page.getByTestId('export-dialog');
     await expect(dlg.getByRole('region', { name: 'My timeline' })).toBeVisible();
@@ -78,7 +79,7 @@ test.describe('antivirus detections', () => {
     expect(full.html).toContain('two shells');
     // every entry has its own section; the free-text one says that no detection is behind it
     expect(full.html.match(/<h3 /g)?.length).toBe(4);
-    expect(full.html).toContain('no detection behind it');
+    expect(full.html).toMatch(/Custom event.*added manually/);
     expect(full.csv.trim().split(/\r\n(?="\d)/).length).toBe(5);
 
     // copied: tables for Word and text for everything else
@@ -136,9 +137,10 @@ test.describe('list under the timelines', () => {
     const t0 = await hg.page.evaluate(() => (window as any).__socTimeline);
     const cb = (await pane.locator('canvas').boundingBox())!;
     const y = cb.y + t0.axisH + 40;
-    await hg.page.mouse.move(cb.x + t0.plotLeft + t0.plotW * 0.4, y);
+    const [from, to] = DEMO ? [0.6, 0.95] : [0.4, 0.75]; // a part with serious detections in it
+    await hg.page.mouse.move(cb.x + t0.plotLeft + t0.plotW * from, y);
     await hg.page.mouse.down();
-    await hg.page.mouse.move(cb.x + t0.plotLeft + t0.plotW * 0.75, y, { steps: 10 });
+    await hg.page.mouse.move(cb.x + t0.plotLeft + t0.plotW * to, y, { steps: 10 });
     await hg.page.mouse.up();
     const r = (await hg.caseUi()).range;
     const want = await api(hg, r.from, r.to);
@@ -165,7 +167,7 @@ test.describe('list under the timelines', () => {
     const last = list.locator('[role="option"]').last();
     await expect(last).not.toContainText('loading');
     await last.click({ button: 'right' });
-    await menuPick(hg.page, ['Mark as phase', 'Impact']);
+    await menuPick(hg.page, [WITH_PHASE, 'Impact']);
     await expect(last).toContainText('Impact');
     await last.click();
     await expect(hg.page.locator('.pane.active.with-detail')).toBeVisible();
@@ -188,7 +190,7 @@ test.describe('list under the timelines', () => {
   test('a device page has the timeline of that host with its list', async ({ hg }) => {
     const pane = await hg.view('devices');
     await pane.getByText('MSEDGEWIN10', { exact: true }).first().click();
-    await pane.getByRole('tab', { name: 'Hayabusa timeline' }).click();
+    await pane.getByRole('tab', { name: 'Detection timeline' }).click();
     const want = await api(hg, null, null, [{ field: 'Host', op: 'is', value: 'MSEDGEWIN10', negate: false }]);
     await expect(pane.getByTestId('range-count')).toHaveText(n(want.total), { timeout: 60_000 });
     const list = (await pane.getByTestId('range-list').boundingBox())!, chart = (await pane.locator('canvas').boundingBox())!;

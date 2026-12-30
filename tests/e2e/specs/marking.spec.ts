@@ -3,7 +3,8 @@
 // never applied without a click; marks shown on every page at once; un-marking and undo.
 // Required flow: mark in Search -> open Hayabusa Timeline -> the alerts are there, marked, coloured, placed. No extra steps.
 import { test, expect, Hg } from '../lib/fixtures';
-import { menuPick, menuItem, answerDialog, expectToast, search, row, apiRows, marks, tlEntries, avBlocked, revealLane } from '../lib/ui';
+import { DEMO, SERIOUS } from '../lib/data';
+import { menuPick, menuItem, answerDialog, expectNote, search, row, apiRows, marks, tlEntries, avBlocked, revealLane, WITH_PHASE } from '../lib/ui';
 
 const PHASES = ['Initial Access', 'Execution', 'Persistence', 'Privilege Escalation', 'Defense Evasion', 'Credential Access', 'Discovery', 'Lateral Movement', 'Collection', 'C2', 'Exfiltration', 'Impact', 'Post-Exploitation'];
 // export image colours (light theme, the default of the timeline image) — validated palette (handover §4)
@@ -19,22 +20,22 @@ async function rightClickRow(hg: Hg, i: number, col = 'RuleTitle') {
 
 test.describe('Marking', () => {
   test('required flow: marks made in Search are on the Hayabusa Timeline at once, coloured and in time order', async ({ hg }) => {
-    const n = await search(hg, 'Level:crit');
-    const exp = await apiRows(hg, 'Level:crit', 8);
-    expect(n).toBe((await hg.api('discover.search', { query: 'Level:crit', lang: 'kql', filters: [], offset: 0, limit: 1 })).total);
+    const n = await search(hg, SERIOUS);
+    const exp = await apiRows(hg, SERIOUS, 8);
+    expect(n).toBe((await hg.api('discover.search', { query: SERIOUS, lang: 'kql', filters: [], offset: 0, limit: 1 })).total);
     // row 0: Initial Access
     await rightClickRow(hg, 0);
-    await menuPick(hg.page, ['Mark as phase', 'Initial Access']);
-    await expectToast(hg.page, 'marked as Initial Access');
+    await menuPick(hg.page, [WITH_PHASE, 'Initial Access']);
+    await expectNote(hg.page, 'Alert added to the timeline · Initial Access');
     await expect(row(hg, 0).locator('.pb')).toHaveText('Initial Access');
     // rows 1 + 2 selected with Ctrl+click, marked together: Execution
     await row(hg, 1).locator('.c.ts').click({ modifiers: ['Control'] });
     await row(hg, 2).locator('.c.ts').click({ modifiers: ['Control'] });
     await rightClickRow(hg, 1);
     await expect(hg.page.getByTestId('context-menu').locator('.ttl')).toHaveText('2 selected detections');
-    await menuPick(hg.page, ['Mark as phase', 'Execution']);
-    await expectToast(hg.page, '2 detections marked as Execution');
-    await hg.page.keyboard.press('Escape'); // clear the selection
+    await menuPick(hg.page, [WITH_PHASE, 'Execution']);
+    await expectNote(hg.page, '2 alerts added to the timeline · Execution');
+    await expect(hg.pane().locator('.selchip'), 'Search lets go of them by itself').toHaveCount(0);
     // row 3: verdict only (not placed on the timeline); row 4: added to the timeline without a phase
     await rightClickRow(hg, 3);
     await menuPick(hg.page, ['Verdict', /Malicious/]);
@@ -70,12 +71,12 @@ test.describe('Marking', () => {
   });
 
   test('un-marking works everywhere and undo / redo restore exactly', async ({ hg }) => {
-    await search(hg, 'Level:crit');
-    const exp = await apiRows(hg, 'Level:crit', 3);
+    await search(hg, SERIOUS);
+    const exp = await apiRows(hg, SERIOUS, 3);
     await rightClickRow(hg, 0);
-    await menuPick(hg.page, ['Mark as phase', 'Persistence']);
+    await menuPick(hg.page, [WITH_PHASE, 'Persistence']);
     await rightClickRow(hg, 1);
-    await menuPick(hg.page, ['Mark as phase', 'Discovery']);
+    await menuPick(hg.page, [WITH_PHASE, 'Discovery']);
     const pane = await hg.view('investigation');
     await expect(pane.getByTestId('tl-count')).toHaveText('2 detections');
     // on the Hayabusa Timeline: entry menu -> Phase -> No phase: it leaves the timeline (it was placed by its phase)
@@ -96,7 +97,7 @@ test.describe('Marking', () => {
     await expect(row(hg, 0).locator('.pb')).toHaveCount(0);
     // "Clear phase" from the Search menu
     await rightClickRow(hg, 1);
-    await menuPick(hg.page, ['Mark as phase', 'Clear phase']);
+    await menuPick(hg.page, [WITH_PHASE, 'Clear phase']);
     await expect(row(hg, 1).locator('.pb')).toHaveCount(0);
     await hg.view('investigation');
     await expect(hg.pane().getByTestId('tl-count')).toHaveText('0 detections');
@@ -104,11 +105,12 @@ test.describe('Marking', () => {
 
   test('every phase and every verdict from the menu; a custom phase gets its own colour', async ({ hg }) => {
     test.setTimeout(400_000);
-    await search(hg, 'Level:high');
-    const exp = await apiRows(hg, 'Level:high', 20);
+    const Q = DEMO ? 'Level:medium' : 'Level:high'; // at least 19 of them
+    await search(hg, Q);
+    const exp = await apiRows(hg, Q, 20);
     for (let i = 0; i < PHASES.length; i++) {
       await rightClickRow(hg, i);
-      await menuPick(hg.page, ['Mark as phase', PHASES[i]]);
+      await menuPick(hg.page, [WITH_PHASE, PHASES[i]]);
       await expect(row(hg, i).locator('.pb')).toHaveText(PHASES[i]);
     }
     const verdicts: [RegExp, string][] = [[/Malicious/, 'malicious'], [/Suspicious/, 'suspicious'], [/Benign/, 'benign'], [/False positive/, 'false positive']];
@@ -117,12 +119,13 @@ test.describe('Marking', () => {
       await menuPick(hg.page, ['Verdict', verdicts[k][0]]);
     }
     await hg.shot('all-phases-and-verdicts');
+    await expect.poll(async () => (await marks(hg))[exp[16].id]?.verdict, 'the last one is saved (a moment on a busy disk)').toBe('false positive');
     const m = await marks(hg);
     PHASES.forEach((p, i) => expect(m[exp[i].id]?.phase, p).toBe(p));
     verdicts.forEach(([, v], k) => expect(m[exp[13 + k].id]?.verdict).toBe(v));
     // a custom phase
     await rightClickRow(hg, 17);
-    await menuPick(hg.page, ['Mark as phase', 'Custom phase…']);
+    await menuPick(hg.page, [WITH_PHASE, 'Custom phase…']);
     await answerDialog(hg.page, 'Ransomware staging');
     await expect(row(hg, 17).locator('.pb')).toHaveText('Ransomware staging');
     // the phase list is saved 200 ms after the change
@@ -133,7 +136,7 @@ test.describe('Marking', () => {
     expect((ui.global.phases ?? []).filter((p: any) => p.color === custom.color)).toHaveLength(1);
     // it is offered in the menu from now on, with its colour swatch
     await rightClickRow(hg, 18);
-    await menuItem(hg.page, 'Mark as phase').hover();
+    await menuItem(hg.page, WITH_PHASE).hover();
     await expect(menuItem(hg.page, 'Ransomware staging', 1)).toBeVisible();
     await hg.page.keyboard.press('Escape');
   });
@@ -157,8 +160,8 @@ test.describe('Marking', () => {
   });
 
   test('notes and pivots: same computer, same rule, ±5 minutes, surrounding events', async ({ hg }) => {
-    await search(hg, 'Level:crit');
-    const [r0] = await apiRows(hg, 'Level:crit', 1);
+    await search(hg, SERIOUS);
+    const [r0] = await apiRows(hg, SERIOUS, 1);
     // a note
     await rightClickRow(hg, 0);
     await menuPick(hg.page, ['Add note…']);
@@ -199,7 +202,7 @@ test.describe('Marking', () => {
     await expect(pane.getByTestId('list-count')).not.toContainText('…');
     const first = list.locator('[role="option"]').first();
     await first.click({ button: 'right' });
-    await menuPick(hg.page, ['Mark as phase', 'Credential Access']);
+    await menuPick(hg.page, [WITH_PHASE, 'Credential Access']);
     await expect(pane.getByTestId('tl-count')).toHaveText('1 detection');
 
     // Detection timeline marker (zoomed in so single markers are shown)
@@ -217,7 +220,7 @@ test.describe('Marking', () => {
       const hit = await hg.page.evaluate((id) => (window as any).__socTimeline.hits.find((h: any) => h.id === id), a.id);
       const cb = (await pane.locator('canvas').boundingBox())!;
       await hg.page.mouse.click(cb.x + hit.x, cb.y + hit.y, { button: 'right' });
-      await menuPick(hg.page, ['Mark as phase', 'Impact']);
+      await menuPick(hg.page, [WITH_PHASE, 'Impact']);
       expect((await marks(hg))[a.id]).toMatchObject({ phase: 'Impact' });
     }
 
@@ -226,8 +229,8 @@ test.describe('Marking', () => {
     const topRow = pane.locator('tr.click').first();
     await expect(topRow).toBeVisible({ timeout: 60_000 });
     await topRow.click({ button: 'right' });
-    await menuPick(hg.page, ['Mark all as phase', 'Execution']);
-    await expectToast(hg.page, /marked as Execution \(\d+ detections\)/);
+    await menuPick(hg.page, ['Add all to timeline with a phase', 'Execution']);
+    await expectNote(hg.page, /alerts? added to the timeline · Execution/i);
 
     // Alerts page (may be blocked by the antivirus web protection on this machine: reported, never worked around)
     pane = await hg.view('alerts');
@@ -241,14 +244,14 @@ test.describe('Marking', () => {
       await card.getByRole('button', { name: /^Show events/ }).click();
       const item = card.locator('.items tr.click').first();
       await item.click({ button: 'right' });
-      await menuPick(hg.page, ['Mark as phase', 'Lateral Movement']);
-      await expect(item).toHaveAttribute('title', 'Marked: Lateral Movement');
+      await menuPick(hg.page, [WITH_PHASE, 'Lateral Movement']);
+      await expect(item).toHaveAttribute('title', /: Lateral Movement$/);
     }
 
     // all of it on the Hayabusa Timeline
     pane = await hg.view('investigation');
     const n = Number((await pane.getByTestId('tl-count').innerText()).split(' ')[0]);
-    expect(n).toBeGreaterThan(2);
+    expect(n).toBeGreaterThan(DEMO ? 1 : 2); // the small case has the same alert first on several pages
     await hg.shot('marks-from-every-page');
   });
 });

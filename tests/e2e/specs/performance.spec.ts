@@ -61,6 +61,31 @@ async function hits(page: Page) {
   return Number((await hc.locator('b').innerText()).replace(/,/g, ''));
 }
 
+/**
+ * How long the person at the screen waits for a search, by the page's own clock: from Enter until its results are drawn. Waiting for it
+ * with expect() measured the steps in which the test tool looks (after 100, 250, 500 ms ...): 900 ms for a search of 40.
+ */
+async function searchTime(page: Page, enter: () => Promise<void>): Promise<number> {
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__searchMs = 0;
+    window.addEventListener('keydown', () => {
+      performance.clearResourceTimings();
+      const t0 = performance.now();
+      const look = () => {
+        const answered = performance.getEntriesByType('resource').some((r) => r.name.endsWith('/api/discover.search') && (r as PerformanceResourceTiming).responseEnd > t0);
+        const updating = (document.querySelector('.pane.active .hist .hh') as HTMLElement | null)?.innerText.includes('updating');
+        if (answered && !updating) w.__searchMs = performance.now() - t0;
+        else requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    }, { capture: true, once: true });
+  });
+  await enter();
+  await page.waitForFunction(() => (window as any).__searchMs > 0, null, { timeout: 120_000 });
+  return page.evaluate(() => (window as any).__searchMs as number);
+}
+
 const CASES_UNDER_TEST: { key: string; dir: () => string; private: boolean }[] = [{ key: 'synthetic-569k', dir: () => SYN, private: false }];
 if (REAL) CASES_UNDER_TEST.push({ key: 'real-collection', dir: () => REAL, private: true });
 
@@ -113,6 +138,8 @@ for (const C of CASES_UNDER_TEST) {
         const js = (performance.getEntriesByType('resource') as PerformanceResourceTiming[]).filter((r) => /\/assets\/.*\.js$/.test(r.name)).map((r) => ({ start: Math.round(r.startTime), ms: Math.round(r.duration), kb: Math.round((r.encodedBodySize || r.transferSize) / 1024) }));
         return { fcp: Math.round(fcp?.startTime ?? -1), response_end: Math.round(e.responseEnd), dcl: Math.round(e.domContentLoadedEventEnd), load: Math.round(e.loadEventEnd), js };
       });
+      // the browser notes the moment of the first picture a little later than it happens: wait for the note, the time in it is the real one
+      await page.waitForFunction(() => performance.getEntriesByType('paint').some((x) => x.name === 'first-contentful-paint'), null, { timeout: 10_000 });
       const cold = await timing();
       // the same tab again (the bundle comes from the browser cache, like every visit after the first)
       const t1 = Date.now();
@@ -142,10 +169,8 @@ for (const C of CASES_UNDER_TEST) {
         const input = pane.getByTestId('query-input');
         await input.fill(q);
         await input.press('Escape');
-        const t0 = Date.now();
-        await input.press('Enter');
-        await hits(page);
-        ui.push(Date.now() - t0);
+        await page.waitForTimeout(250);
+        ui.push(await searchTime(page, () => input.press('Enter')));
         const r = await s.call('discover.search', { query: q, lang: 'kql', filters: [], offset: 0, limit: 200, histogram: true, bins: 90 });
         server.push(r.took_ms);
       }

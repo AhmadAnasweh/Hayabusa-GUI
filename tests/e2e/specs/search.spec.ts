@@ -5,6 +5,7 @@
 // (Table / JSON, copy value), surrounding events, history, saved searches, presets, highlighting, CSV / JSONL export.
 import * as fs from 'fs';
 import { test, expect, Hg } from '../lib/fixtures';
+import { COUNTS as SAMPLE, DEMO } from '../lib/data';
 import { search, hitCount, row, menuPick, answerDialog, submitAndWait } from '../lib/ui';
 
 /** total of the same request through the API (what the UI must show) */
@@ -17,8 +18,6 @@ async function columnsShown(hg: Hg): Promise<string[]> {
   return hg.pane().locator('.rt .hdr .colh .lab').evaluateAll((els) => els.map((e) => (e.textContent ?? '').replace(/[▲▼]/g, '').trim()));
 }
 
-// level counts of hayabusa-sample-evtx from its Hayabusa JSONL (handover §8; re-checked by data-correctness.spec)
-const SAMPLE = { crit: 44, high: 5698, med: 6007, low: 6202, info: 22702, all: 40653 };
 
 test.describe('Search', () => {
   test('KQL and Lucene: valid, nested, wildcard, range and phrase queries give the right counts', async ({ hg }) => {
@@ -97,7 +96,7 @@ test.describe('Search', () => {
     await hg.shot('autocomplete-values');
     // operators after a complete term
     await input.pressSequentially('a', { delay: 40 });
-    await expect(ac.getByRole('option', { name: /and/ })).toBeVisible();
+    await expect(ac.getByRole('option', { name: /and/ }).first()).toBeVisible();
     await input.press('Escape');
     await input.fill(`Computer:"${firstVal}"`);
     await input.press('Escape'); // close the suggestions: Enter then runs the search
@@ -181,7 +180,7 @@ test.describe('Search', () => {
     const svg = pane.getByRole('img', { name: /Detections over time/ });
     const b = (await svg.boundingBox())!;
     // hover a bar
-    const bars = await svg.locator('rect').evaluateAll((rs) => rs.map((r) => ({ x: Number(r.getAttribute('x')), w: Number(r.getAttribute('width')), y: Number(r.getAttribute('y')), h: Number(r.getAttribute('height')) })).filter((r) => r.h > 3 && r.w >= 1));
+    const bars = await svg.locator('rect').evaluateAll((rs) => rs.map((r) => ({ x: Number(r.getAttribute('x')), w: Number(r.getAttribute('width')), y: Number(r.getAttribute('y')), h: Number(r.getAttribute('height')) })).filter((r) => r.h > 3 && r.w >= 1 && r.w < 200)); // the bars, not the area under them
     expect(bars.length).toBeGreaterThan(0);
     const tall = bars.reduce((m, r) => (r.h > m.h ? r : m));
     await hg.page.mouse.move(b.x + tall.x + tall.w / 2, b.y + tall.y + tall.h / 2);
@@ -329,4 +328,52 @@ test.describe('Search', () => {
       expect(d.suggestedFilename()).toMatch(new RegExp(`\\.${ext}$`));
     }
   });
+});
+
+test('raw events: the events themselves; nothing of the search before under a query without an answer; a wrong time stops nothing', async ({ hg }) => {
+  test.skip(DEMO, 'needs a case with raw events (the public lab logs)');
+  await hg.openCase('FAKELAB.case');
+  const pane = await hg.view('search');
+  await pane.getByRole('tab', { name: 'Raw events' }).click();
+  const raw = pane.locator('.search'), count = raw.locator('.top [role="status"]'), q = raw.locator('input.qb'), rows = raw.locator('table.res tbody tr');
+  // events, not a second list of detections
+  await expect(raw.locator('h2')).toHaveText('Raw events');
+  await expect(count).toContainText(/^[\d,]+ events/);
+  const all = Number((await count.innerText()).replace(/[^\d].*$/, ''));
+  expect(all).toBe((await hg.api('case.overview')).counts.events);
+  await expect(rows.first()).toBeVisible();
+  // a query finds what the events say
+  await q.fill('EventID:4624');
+  await q.press('Enter');
+  await expect(count).not.toContainText(`${all} events`);
+  await expect(rows.first()).toContainText('4624');
+  for (const t of await rows.allInnerTexts()) expect(t).toContain('4624');
+  await hg.shot('raw-events');
+  // the next answer is cut out by the antivirus
+  await hg.page.route('**/api/events.search', (r) => r.fulfill({ status: 499, contentType: 'text/html', body: '<html>Request has been forbidden by antivirus</html>' }));
+  await q.fill('EventID:4625');
+  await q.press('Enter');
+  await expect(raw.getByTestId('no-answer')).toBeVisible();
+  await expect(rows).toHaveCount(0);
+  await expect(count).toHaveText('no answer');
+  await hg.page.unroute('**/api/events.search');
+  await raw.getByRole('button', { name: 'Try again' }).click();
+  await expect(raw.getByTestId('no-answer')).toHaveCount(0);
+  await expect(count).toContainText('events');
+  // a time that is none, typed while a search is on its way
+  await hg.page.route('**/api/events.search', async (r) => { await new Promise((x) => setTimeout(x, 700)); await r.fallback(); });
+  await q.fill('EventID:4624');
+  await q.press('Enter');
+  await expect(count).toHaveText('searching…');
+  const from = raw.locator('label', { hasText: 'From' }).locator('input');
+  await from.fill('yesterday');
+  await from.press('Enter');
+  await expect(hg.page.locator('.toast.error')).toContainText('Time format');
+  await expect(count).toContainText(/^[\d,]+ events/);
+  await expect(rows.first()).toContainText('4624');
+  await hg.page.unroute('**/api/events.search');
+  await from.fill('');
+  // a click opens the event with its detections
+  await rows.first().click();
+  await expect(pane.locator('.drawer')).toContainText('Event data');
 });

@@ -10,7 +10,7 @@ export function menuItem(page: Page, label: string | RegExp, level = 0): Locator
   return box.locator('button[role="menuitem"]').filter({ has: lbl });
 }
 
-/** Pick a path in the open right-click menu: ['Mark as phase', 'Initial Access']. */
+/** Pick a path in the open right-click menu: ['Add to timeline with a phase', 'Initial Access']. */
 export async function menuPick(page: Page, path: (string | RegExp)[]) {
   await expect(page.getByTestId('context-menu')).toBeVisible();
   for (let i = 0; i < path.length; i++) {
@@ -32,6 +32,22 @@ export async function answerDialog(page: Page, text: string) {
   await field.fill(text);
   await dlg.locator('button.primary').click();
   await expect(dlg).toHaveCount(0);
+}
+
+/** The very small note at the bottom centre: something went on or off the timeline. */
+export async function expectNote(page: Page, text: string | RegExp) {
+  await expect(page.getByTestId('tiny-note')).toContainText(text);
+}
+
+/** "Add to timeline with a phase", or "Change phase" when the detection is on the timeline already. */
+export const WITH_PHASE = /^(Add to timeline with a phase|Change phase)$/;
+
+/** Pick a theme in the gallery, as a user does. */
+export async function pickTheme(page: Page, id: string) {
+  await page.getByTestId('btn-themes').click();
+  await page.locator(`[data-testid="theme-gallery"] [data-theme-id="${id}"]`).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('theme-gallery')).toHaveCount(0);
 }
 
 export async function expectToast(page: Page, text: string | RegExp, kind: 'ok' | 'error' | 'info' = 'ok') {
@@ -160,4 +176,29 @@ export async function dragMouse(page: Page, from: { x: number; y: number }, to: 
   if (opts.hold) await opts.hold();
   await page.mouse.up();
   if (opts.shift) await page.keyboard.up('Shift');
+}
+
+/** Every visible text whose contrast against what is behind it is below WCAG AA, and how many texts were measured. */
+export function weakTexts(page: Page): Promise<{ n: number; bad: string[] }> {
+  return page.evaluate(() => {
+    document.getAnimations().forEach((a) => { try { a.finish(); } catch { /* endless */ } });
+    const parse = (s: string) => { let m = /^rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)/.exec(s); if (m) return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]]; m = /^color\(srgb ([\d.e-]+) ([\d.e-]+) ([\d.e-]+)(?: \/ ([\d.e-]+))?\)/.exec(s); return m ? [+m[1] * 255, +m[2] * 255, +m[3] * 255, m[4] === undefined ? 1 : +m[4]] : [0, 0, 0, 0]; };
+    const over = (a: number[], b: number[]) => { const o = a[3] + b[3] * (1 - a[3]); return o ? [0, 1, 2].map((i) => (a[i] * a[3] + b[i] * b[3] * (1 - a[3])) / o).concat(o) : [0, 0, 0, 0]; };
+    const lum = (c: number[]) => { const f = (v: number) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
+    const bad: string[] = [];
+    let n = 0;
+    for (const el of document.querySelectorAll<HTMLElement>('body *')) {
+      if (el.closest('svg, canvas, #boot, .mock, option, .addb') || ![...el.childNodes].some((c) => c.nodeType === 3 && c.textContent!.trim())) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth || !el.checkVisibility({ visibilityProperty: true, contentVisibilityAuto: true } as any) || el.closest('[inert], :disabled')) continue;
+      let op = 1, bg = [0, 0, 0, 0];
+      for (let e: HTMLElement | null = el; e; e = e.parentElement) { const s = getComputedStyle(e); op *= +s.opacity; if (bg[3] < 0.999) bg = over(bg, parse(s.backgroundColor)); }
+      if (op < 0.6) continue;
+      const st = getComputedStyle(el), fg = over(parse(st.color).map((v, i) => (i === 3 ? v * op : v)), bg);
+      const [a, b] = [lum(fg), lum(bg)].sort((x, y) => y - x), c = (a + 0.05) / (b + 0.05), px = parseFloat(st.fontSize);
+      n++;
+      if (c < (px >= 18.66 || (px >= 14 && +st.fontWeight >= 700) ? 3 : 4.5)) bad.push(`${c.toFixed(2)} "${el.textContent!.trim().slice(0, 30)}" <${el.tagName.toLowerCase()} class="${el.className}">`);
+    }
+    return { n, bad: [...new Set(bad)] };
+  });
 }

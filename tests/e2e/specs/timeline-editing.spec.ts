@@ -2,21 +2,22 @@
 // moving and phase changes act on all of them as one undo step; Ctrl+Z works on every keyboard layout; notes on
 // entries and on phase boxes; Reset; the templates; the small light / dark button.
 import { test, expect, Hg } from '../lib/fixtures';
-import { menuPick, answerDialog, tlEntries, tlBoxes, expectToast, entryBox, dragMouse } from '../lib/ui';
+import { DEMO } from '../lib/data';
+import { menuPick, answerDialog, tlEntries, tlBoxes, expectToast, expectNote, entryBox, dragMouse } from '../lib/ui';
 
 const TEMPLATES = ['vertical', 'horizontal', 'boxes', 'zigzag', 'killchain', 'hosts', 'table', 'cards'] as const;
 const PH = ['Initial Access', 'Execution', 'Execution', 'Persistence', 'Lateral Movement', 'Exfiltration'];
 
-/** Six detections in time order (keys k[0..5]) and one free-text entry between k[1] and k[2]. */
+/** Six detections in time order (keys k[0..5]) and one custom event between k[1] and k[2]. */
 async function seed(hg: Hg) {
-  const rows = (await hg.api('discover.search', { query: 'Level >= high', lang: 'kql', filters: [], offset: 0, limit: 600, sort_field: '', sort_dir: 'asc', tz_offset_min: 0 })).rows as any[];
+  const rows = (await hg.api('discover.search', { query: DEMO ? 'Level >= low' : 'Level >= high', lang: 'kql', filters: [], offset: 0, limit: 600, sort_field: '', sort_dir: 'asc', tz_offset_min: 0 })).rows as any[];
   const pick: any[] = [];
   for (const r of rows) if (!pick.length || r.ts > pick[pick.length - 1].ts + 3600e6) { pick.push(r); if (pick.length === 6) break; }
   expect(pick.length).toBe(6);
   for (let i = 0; i < 6; i++) await hg.api('inv.mark', { ids: [pick[i].id], phase: PH[i] });
   const m = await hg.api('inv.manual_set', { ts: pick[1].ts + 60e6, title: 'User called the help desk', host: 'HELPDESK', phase: 'Execution' });
   const pane = await hg.view('investigation');
-  await count(hg, '6 detections + 1 note');
+  await count(hg, '6 detections + 1 custom event');
   return { pane, pick, k: pick.map((r) => `a${r.id}`), m: `m${m.id}` };
 }
 const count = (hg: Hg, text: string) => expect(hg.pane().getByTestId('tl-count')).toHaveText(text);
@@ -43,17 +44,17 @@ test.describe('Editing the Hayabusa Timeline', () => {
     await expect(pane.getByTestId('tl-selbar')).toContainText('3 selected');
     await hg.page.keyboard.press('Delete');
     await count(hg, '4 detections');
-    await expectToast(hg.page, 'Removed 3 entries from the timeline');
+    await expectNote(hg.page, 'Removed 3 entries from the timeline');
     await expect(pane.getByTestId('tl-selbar')).toHaveCount(0);
     // one undo step brings all three back exactly as they were
     await hg.page.keyboard.press('Control+z');
-    await count(hg, '6 detections + 1 note');
+    await count(hg, '6 detections + 1 custom event');
     const strip = (l: any) => ({ marks: l.marks.map(({ updated, ...x }: any) => x), manual: l.manual.map(({ updated, ...x }: any) => x) });
     expect(strip(await hg.api('inv.list'))).toEqual(strip(before));
     await hg.page.keyboard.press('Control+y');
     await count(hg, '4 detections');
     await hg.page.keyboard.press('Control+z');
-    await count(hg, '6 detections + 1 note');
+    await count(hg, '6 detections + 1 custom event');
 
     // the Delete button of the bar does the same; Ctrl+click adds and takes away single entries
     await hg.page.keyboard.press('Escape');
@@ -64,9 +65,9 @@ test.describe('Editing the Hayabusa Timeline', () => {
     await hg.page.keyboard.up('Control');
     expect((await selected(hg)).sort()).toEqual([k[0], k[3]].sort());
     await pane.getByTestId('tl-delete').click();
-    await count(hg, '4 detections + 1 note');
-    await hg.page.locator('.toast').getByRole('button', { name: 'Undo' }).click();
-    await count(hg, '6 detections + 1 note');
+    await count(hg, '4 detections + 1 custom event');
+    await hg.page.getByTestId('tiny-note').getByRole('button', { name: 'Undo' }).click();
+    await count(hg, '6 detections + 1 custom event');
     // a click on an empty place clears the selection
     const svg = (await pane.getByTestId('timeline-svg').boundingBox())!;
     await hg.page.mouse.click(svg.x + svg.width - 8, A.y);
@@ -75,7 +76,7 @@ test.describe('Editing the Hayabusa Timeline', () => {
     await hg.page.mouse.click(A.x + 60, A.y + 12);
     await pane.getByLabel('Title').click();
     await hg.page.keyboard.press('Delete');
-    await count(hg, '6 detections + 1 note');
+    await count(hg, '6 detections + 1 custom event');
   });
 
   test('Ctrl+Z, Ctrl+Y and Delete work with an Arabic keyboard layout and after using a list or a check box', async ({ hg }) => {
@@ -87,20 +88,20 @@ test.describe('Editing the Hayabusa Timeline', () => {
     const A = await entryBox(hg, k[0]);
     await hg.page.mouse.click(A.x + 60, A.y + 12);
     await hg.page.keyboard.press('Delete');
-    await count(hg, '5 detections + 1 note');
+    await count(hg, '5 detections + 1 custom event');
     await arabic('ئ', 'KeyZ');
-    await count(hg, '6 detections + 1 note');
+    await count(hg, '6 detections + 1 custom event');
     await arabic('غ', 'KeyY');
-    await count(hg, '5 detections + 1 note');
+    await count(hg, '5 detections + 1 custom event');
     // the keyboard is on a drop-down list, then on a check box: undo still works
     await pane.getByLabel('Computer').focus();
     await hg.page.keyboard.press('Control+z');
-    await count(hg, '6 detections + 1 note');
+    await count(hg, '6 detections + 1 custom event');
     await hg.page.keyboard.press('Control+y');
-    await count(hg, '5 detections + 1 note');
+    await count(hg, '5 detections + 1 custom event');
     await pane.getByLabel('hostnames').click();
     await hg.page.keyboard.press('Control+z');
-    await count(hg, '6 detections + 1 note');
+    await count(hg, '6 detections + 1 custom event');
     // page keys follow the place of the key too: T switches the theme
     const theme = await hg.page.evaluate(() => document.documentElement.dataset.theme);
     await hg.page.evaluate(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ف', code: 'KeyT', bubbles: true, cancelable: true })));
@@ -158,7 +159,7 @@ test.describe('Editing the Hayabusa Timeline', () => {
     // inside one box: dropped below its last entry, an entry goes right after that one, not to the end of the timeline
     await hg.page.keyboard.press('Escape');
     const e1 = await entryBox(hg, k[1]), e2 = await entryBox(hg, k[2]);
-    await dragMouse(hg.page, { x: e1.x + 30, y: e1.y + 12 }, { x: e2.x + 30, y: e2.y + e2.height + 6 });
+    await dragMouse(hg.page, { x: e1.x + 30, y: e1.y + 12 }, { x: e2.x + 30, y: e2.y + e2.height + 16 });
     await pane.getByTestId('layout-vertical').click();
     await expect.poll(() => order(hg)).toEqual([k[0], m, k[2], k[1], k[3], k[4], k[5]]);
     await hg.page.keyboard.press('Control+z');
@@ -183,10 +184,10 @@ test.describe('Editing the Hayabusa Timeline', () => {
     await hg.page.keyboard.press('Escape');
     expect((await selected(hg)).length).toBe(0);
     // many entries: hold the mouse at the lower edge, the view follows
-    const more = (await hg.api('discover.search', { query: 'Level:crit', lang: 'kql', filters: [], offset: 0, limit: 30 })).rows.map((r: any) => r.id);
+    const more = (await hg.api('discover.search', { query: DEMO ? 'Level:info' : 'Level:crit', lang: 'kql', filters: [], offset: 0, limit: 30 })).rows.map((r: any) => r.id);
     await hg.api('inv.mark', { ids: more, timeline: 'add' });
     // the graphic has them all (30, some of which may be on it already)
-    await expect(pane.getByTestId('tl-count')).toHaveText(/^(2[5-9]|3\d) detections \+ 1 note$/);
+    await expect(pane.getByTestId('tl-count')).toHaveText(/^(2[5-9]|3\d) detections \+ 1 custom event$/);
     const box = pane.getByRole('region', { name: /Timeline graphic/ });
     const cb = (await box.boundingBox())!;
     await hg.page.waitForTimeout(600);
@@ -241,11 +242,11 @@ test.describe('Editing the Hayabusa Timeline', () => {
     const { pane } = await seed(hg);
     await hg.api('inv.box_note', { phase: 'Execution', note: 'box' });
     await pane.getByTestId('tl-reset').click();
-    await expect(pane.getByTestId('tl-reset-box')).toContainText('6 detections and 1 free-text entry');
+    await expect(pane.getByTestId('tl-reset-box')).toContainText('6 detections and 1 custom event');
     await hg.shot('reset-question');
     await hg.page.keyboard.press('Escape');
     await expect(pane.getByTestId('tl-reset-box')).toHaveCount(0);
-    await count(hg, '6 detections + 1 note');
+    await count(hg, '6 detections + 1 custom event');
     await pane.getByTestId('tl-reset').click();
     await pane.getByTestId('tl-reset-ok').click();
     await count(hg, '0 detections');
@@ -254,7 +255,7 @@ test.describe('Editing the Hayabusa Timeline', () => {
     expect([l.marks.filter((m: any) => m.phase).length, l.manual.length, l.boxes.length], 'phases stay on the detections').toEqual([6, 0, 0]);
     await expect(pane.getByTestId('tl-reset')).toBeDisabled();
     await hg.page.keyboard.press('Control+z');
-    await count(hg, '6 detections + 1 note');
+    await count(hg, '6 detections + 1 custom event');
     expect((await hg.api('inv.list')).boxes.length).toBe(1);
     // with the marks
     await pane.getByTestId('tl-reset').click();
@@ -264,7 +265,7 @@ test.describe('Editing the Hayabusa Timeline', () => {
     l = await hg.api('inv.list');
     expect(l.marks.length).toBe(0);
     await hg.page.keyboard.press('Control+z');
-    await count(hg, '6 detections + 1 note');
+    await count(hg, '6 detections + 1 custom event');
   });
 
   test('every template shows every entry, copies as an image and keeps the order; one small button switches light / dark', async ({ hg }) => {

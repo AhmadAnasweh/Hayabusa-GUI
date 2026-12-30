@@ -3,6 +3,7 @@
 // anything slower than 300 ms.
 import { test, expect } from '../lib/fixtures';
 import { search, row, marks } from '../lib/ui';
+import { COUNTS, SERIOUS } from '../lib/data';
 
 test.describe('Usability', () => {
   test('keyboard: page keys, / focuses the query, ? lists the shortcuts, Esc closes, T and U toggle', async ({ hg }) => {
@@ -48,7 +49,7 @@ test.describe('Usability', () => {
   });
 
   test('results table and right-click menu with the keyboard only (arrows, Enter, Space, menu key, submenus)', async ({ hg }) => {
-    await search(hg, 'Level:crit');
+    await search(hg, SERIOUS);
     const p = hg.page;
     const grid = hg.pane().getByRole('grid', { name: 'Search results' });
     await grid.focus();
@@ -65,22 +66,22 @@ test.describe('Usability', () => {
     await p.keyboard.press('Shift+F10');
     const menu = p.getByTestId('context-menu');
     await expect(menu).toBeVisible();
-    // walk to "Mark as phase", open it with ArrowRight, come back with ArrowLeft (focus returns to the same item)
+    // walk to "Add to timeline with a phase", open it with ArrowRight, come back with ArrowLeft (focus returns to the same item)
     for (let k = 0; k < 12; k++) {
       const t = await p.evaluate(() => (document.activeElement as HTMLElement)?.innerText ?? '');
-      if (t.includes('Mark as phase')) break;
+      if (t.includes('Add to timeline with a phase')) break;
       await p.keyboard.press('ArrowDown');
     }
     await p.keyboard.press('ArrowRight');
     await expect(p.locator('.ctx.sub')).toBeVisible();
     await p.keyboard.press('ArrowLeft');
     await expect(p.locator('.ctx.sub')).toHaveCount(0);
-    expect(await p.evaluate(() => (document.activeElement as HTMLElement)?.innerText ?? '')).toContain('Mark as phase');
+    expect(await p.evaluate(() => (document.activeElement as HTMLElement)?.innerText ?? '')).toContain('Add to timeline with a phase');
     await p.keyboard.press('ArrowRight');
     await expect(p.locator('.ctx.sub')).toBeVisible();
     await p.keyboard.press('Enter'); // first phase: Initial Access
     await expect(menu).toHaveCount(0);
-    const [r1] = (await hg.api('discover.search', { query: 'Level:crit', lang: 'kql', filters: [], offset: 1, limit: 1 })).rows;
+    const [r1] = (await hg.api('discover.search', { query: SERIOUS, lang: 'kql', filters: [], offset: 1, limit: 1 })).rows;
     expect((await marks(hg))[r1.id]?.phase).toBe('Initial Access');
   });
 
@@ -95,7 +96,7 @@ test.describe('Usability', () => {
     await hg.view('search');
     await hg.page.route('**/api/discover.search', async (r) => {
       await new Promise((res) => setTimeout(res, 1500));
-      await r.continue();
+      await r.continue().catch(() => {}); // the test may be over by then
     });
     const input = hg.pane().getByTestId('query-input');
     await input.fill('Level:high');
@@ -106,6 +107,6 @@ test.describe('Usability', () => {
     test.info().annotations.push({ type: 'measure', description: `loading indicator after ${Date.now() - t0} ms` });
     await hg.shot('loading-indicator');
     await hg.page.unroute('**/api/discover.search');
-    await expect(hg.pane().getByTestId('hit-count')).toContainText('5,698');
+    await expect(hg.pane().getByTestId('hit-count')).toContainText(COUNTS.high.toLocaleString('en-US'));
   });
 });

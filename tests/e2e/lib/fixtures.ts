@@ -8,6 +8,7 @@ import { test as base, expect, Locator, Page } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
 import { CASES, HOME, SHOTS, PRIVATE_SHOTS, freshUrl, sleep } from './env';
+import { MAIN_CASE } from './data';
 import { signIn, Session } from './http';
 
 export { expect };
@@ -46,7 +47,7 @@ export async function resetState(s: Session) {
   if (st.case) await s.call('ui.set', { scope: 'case', patch: { range: null, search: null, selection: null, inv: null, pages: null, lastView: null } });
   await s.call('ui.set', {
     scope: 'global',
-    patch: { theme: null, tz: null, phases: null, columns: null, exportOpts: null, threats: null, history: null, savedSearches: null, popular: null, windows: null, pendingParams: null, onboarded: true },
+    patch: { theme: null, themeId: null, fitTimeline: null, guideButton: null, hints: { off: true, closed: [] }, tz: null, phases: null, columns: null, exportOpts: null, threats: null, history: null, savedSearches: null, popular: null, windows: null, pendingParams: null, onboarded: true },
   });
 }
 
@@ -60,7 +61,7 @@ export async function waitReady(page: Page) {
 const counters = new Map<string, number>();
 
 export const test = base.extend<{ hg: Hg; caseName: string }>({
-  caseName: ['sample-evtx.case', { option: true }],
+  caseName: [MAIN_CASE, { option: true }],
   hg: async ({ page, context, caseName }, use, ti) => {
     const s = await signIn(await freshUrl(HOME));
     const dir = path.join(CASES, caseName);
