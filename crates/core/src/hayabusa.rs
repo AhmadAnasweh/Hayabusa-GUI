@@ -297,11 +297,21 @@ pub struct RuleSource {
     pub path: PathBuf,
 }
 
+/// A rule file Windows would not let this tool read or write, almost always because an antivirus objects to the attack
+/// strings a detection rule has to contain. The analysis goes on without that one rule and says so everywhere.
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+pub struct BlockedRule {
+    pub file: String,
+    pub reason: String,
+}
+
 /// What went into the case rule set.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PreparedRules {
     pub rule_files: usize,
     pub rules_hash: String,
+    /// rule files that did not run because they could not be read or written
+    pub blocked: Vec<BlockedRule>,
     /// rule id -> (kind, source name, relative file) for every rule that is not part of the pinned set
     #[serde(skip)]
     pub sources: Vec<(String, String, String, String)>,
@@ -331,6 +341,47 @@ fn top_ids(text: &str) -> Vec<String> {
     RE.captures_iter(text).map(|c| c[1].to_ascii_lowercase()).collect()
 }
 
+/// Repeats a file operation that a scanner or indexer holding the file for a moment can make fail. A file that stays
+/// blocked is reported by the caller; nothing here tries to get around the block.
+pub(crate) struct Retry {
+    /// waits left: many blocked files must not add up to minutes
+    budget: u32,
+}
+impl Retry {
+    pub(crate) fn new() -> Self {
+        Self { budget: 60 }
+    }
+    pub(crate) fn run<T>(&mut self, f: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+        let mut wait = 30;
+        loop {
+            match f() {
+                Err(e) if held(&e) && wait <= 120 && self.budget > 0 => {
+                    self.budget -= 1;
+                    std::thread::sleep(std::time::Duration::from_millis(wait));
+                    wait *= 2;
+                }
+                r => return r,
+            }
+        }
+    }
+}
+/// Access denied, sharing violation, lock violation.
+fn held(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(5 | 32 | 33))
+}
+/// Why a rule file was left out, in words an analyst can act on.
+pub(crate) fn block_reason(e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(5) => "access denied (usually the antivirus blocks this file)".into(),
+        Some(225 | 226) => "the antivirus reports this file as malicious".into(),
+        Some(32 | 33) => "in use by another program".into(),
+        _ => e.to_string(),
+    }
+}
+fn is_rule_file(p: &Path) -> bool {
+    p.extension().map(|x| x.eq_ignore_ascii_case("yml") || x.eq_ignore_ascii_case("yaml")).unwrap_or(false)
+}
+
 /// Copy the pinned rule set into the case, then convert and add every extra rule source (community
 /// packs, the analyst's folders, IOC rules) so the run is reproducible and every rule file can be hashed.
 /// * Pack rules whose id (or original Sigma id) is already in the pinned set are skipped: they would
@@ -343,6 +394,7 @@ pub fn prepare_rules_dir(dist: &HayabusaDist, case_rules: &Path, sources: &[Rule
     let src = dist.dir.join("rules");
     let mut out = PreparedRules::default();
     let mut builtin_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut retry = Retry::new();
     let entries: Vec<_> = walkdir::WalkDir::new(&src).into_iter().filter_map(Result::ok).collect();
     let total = entries.len().max(1);
     for (i, e) in entries.iter().enumerate() {
@@ -354,12 +406,21 @@ pub fn prepare_rules_dir(dist: &HayabusaDist, case_rules: &Path, sources: &[Rule
         if e.file_type().is_dir() {
             util::ensure_dir(&dst)?;
         } else {
-            std::fs::copy(e.path(), &dst)?;
-            if dst.extension().map(|x| x == "yml").unwrap_or(false) {
-                if let Ok(t) = std::fs::read_to_string(&dst) {
-                    builtin_ids.extend(rule_ids_in(&t));
+            // the copy is read back: a rule this tool cannot read, Hayabusa cannot read either
+            let copied = retry.run(|| std::fs::copy(e.path(), &dst).map(|_| ()));
+            if is_rule_file(&dst) {
+                match copied.and_then(|_| retry.run(|| std::fs::read(&dst))) {
+                    Ok(b) => {
+                        builtin_ids.extend(rule_ids_in(&String::from_utf8_lossy(&b)));
+                    }
+                    Err(err) => {
+                        out.blocked.push(BlockedRule { file: rel.to_string_lossy().into_owned(), reason: block_reason(&err) });
+                        let _ = std::fs::remove_file(&dst);
+                    }
                 }
-                out.rule_files += 1;
+            } else {
+                // Hayabusa's own configuration: it cannot run without it
+                copied.with_context(|| format!("copy {} into the case", e.path().display()))?;
             }
         }
         if i % 500 == 0 {
@@ -386,13 +447,20 @@ pub fn prepare_rules_dir(dist: &HayabusaDist, case_rules: &Path, sources: &[Rule
         rep.failed = dr.failed.clone();
         // dedupe / re-id per written file
         for e in walkdir::WalkDir::new(&target).into_iter().filter_map(Result::ok).filter(|e| e.file_type().is_file()) {
-            let text = std::fs::read_to_string(e.path()).unwrap_or_default();
+            let shown = || format!("{}: {}", s.name, e.path().strip_prefix(&target).unwrap_or(e.path()).display());
+            let text = match retry.run(|| std::fs::read_to_string(e.path())) {
+                Ok(t) => t,
+                Err(err) => {
+                    out.blocked.push(BlockedRule { file: shown(), reason: block_reason(&err) });
+                    continue;
+                }
+            };
             let ids = top_ids(&text);
             let all = rule_ids_in(&text);
             let rel = e.path().strip_prefix(&target).unwrap_or(e.path()).to_string_lossy().into_owned();
             let clash = ids.iter().any(|id| seen.contains(id)) || (s.kind == "pack" && all.iter().any(|id| builtin_ids.contains(id)));
             if clash && s.kind == "pack" {
-                std::fs::remove_file(e.path())?;
+                retry.run(|| std::fs::remove_file(e.path())).with_context(|| format!("remove the duplicate rule {}", e.path().display()))?;
                 rep.duplicates_of_builtin += 1;
                 continue;
             }
@@ -411,29 +479,43 @@ pub fn prepare_rules_dir(dist: &HayabusaDist, case_rules: &Path, sources: &[Rule
                 }
             }
             if text2 != text {
-                std::fs::write(e.path(), &text2)?;
+                if let Err(err) = retry.run(|| std::fs::write(e.path(), &text2)) {
+                    out.blocked.push(BlockedRule { file: shown(), reason: block_reason(&err) });
+                    continue;
+                }
             }
             for id in final_ids {
                 seen.insert(id.clone());
                 out.sources.push((id, s.kind.clone(), s.name.clone(), rel.clone()));
             }
             rep.rules_written += 1;
-            out.rule_files += 1;
         }
         out.reports.push(rep);
     }
     on_progress(0.96, "enabling correlation sub-rule output");
     // Rule configuration change (documented): referenced rules of correlations emit their own
     // detections (`generate: true`), so the events behind a correlation are Hayabusa-attributed.
-    let modified = enable_correlation_generate(case_rules)?;
-    std::fs::write(case_rules.join("soc-tool-modified-rules.txt"), modified.join("\n"))?;
-    std::fs::write(case_rules.join("soc-tool-rule-sources.json"), serde_json::to_vec_pretty(&out.reports)?)?;
+    let modified = enable_correlation_generate(case_rules, &mut retry, &mut out.blocked)?;
+    retry.run(|| std::fs::write(case_rules.join("soc-tool-modified-rules.txt"), modified.join("\n"))).context("write soc-tool-modified-rules.txt")?;
+    let reports = serde_json::to_vec_pretty(&out.reports)?;
+    retry.run(|| std::fs::write(case_rules.join("soc-tool-rule-sources.json"), &reports)).context("write soc-tool-rule-sources.json")?;
     let mut hashes: Vec<String> = Vec::new();
     for e in walkdir::WalkDir::new(case_rules).into_iter().filter_map(Result::ok) {
-        if e.file_type().is_file() && e.path().extension().map(|x| x == "yml").unwrap_or(false) {
-            hashes.push(util::sha256_file(e.path())?);
+        if e.file_type().is_file() && is_rule_file(e.path()) {
+            match retry.run(|| std::fs::read(e.path())) {
+                Ok(b) => hashes.push(sha256_bytes(&b)),
+                Err(err) => out.blocked.push(BlockedRule { file: e.path().strip_prefix(case_rules).unwrap_or(e.path()).to_string_lossy().into_owned(), reason: block_reason(&err) }),
+            }
         }
     }
+    // a file blocked at more than one step is one rule that did not run
+    let mut seen_files = std::collections::HashSet::new();
+    out.blocked.retain(|b| seen_files.insert(b.file.clone()));
+    if !out.blocked.is_empty() {
+        let list: Vec<String> = out.blocked.iter().map(|b| format!("{}\t{}", b.file, b.reason)).collect();
+        let _ = std::fs::write(case_rules.join("soc-tool-blocked-rules.txt"), list.join("\n"));
+    }
+    out.rule_files = hashes.len();
     hashes.sort();
     out.rules_hash = sha256_bytes(hashes.join("\n").as_bytes());
     Ok(out)
@@ -464,14 +546,24 @@ pub fn count_rule_files(dir: &Path) -> usize {
 }
 
 /// Insert `generate: true` into every correlation block that does not set `generate`.
-/// Returns the files changed (relative paths).
-pub fn enable_correlation_generate(case_rules: &Path) -> Result<Vec<String>> {
+/// Returns the files changed (relative paths); files that cannot be read or written are added to `blocked`.
+pub(crate) fn enable_correlation_generate(case_rules: &Path, retry: &mut Retry, blocked: &mut Vec<BlockedRule>) -> Result<Vec<String>> {
     let mut changed = Vec::new();
     for e in walkdir::WalkDir::new(case_rules).into_iter().filter_map(Result::ok) {
         if !e.file_type().is_file() || e.path().extension().map(|x| x != "yml").unwrap_or(true) {
             continue;
         }
-        let text = std::fs::read_to_string(e.path())?;
+        let shown = e.path().strip_prefix(case_rules).unwrap_or(e.path()).to_string_lossy().into_owned();
+        let text = match retry.run(|| std::fs::read(e.path())) {
+            Ok(b) => match String::from_utf8(b) {
+                Ok(t) => t,
+                Err(_) => continue, // not text: Hayabusa reports it
+            },
+            Err(err) => {
+                blocked.push(BlockedRule { file: shown, reason: block_reason(&err) });
+                continue;
+            }
+        };
         if !text.lines().any(|l| l.trim_end() == "correlation:") {
             continue;
         }
@@ -506,8 +598,10 @@ pub fn enable_correlation_generate(case_rules: &Path) -> Result<Vec<String>> {
             i += 1;
         }
         if did {
-            std::fs::write(e.path(), out.join(newline))?;
-            changed.push(e.path().strip_prefix(case_rules).unwrap_or(e.path()).to_string_lossy().into_owned());
+            match retry.run(|| std::fs::write(e.path(), out.join(newline))) {
+                Ok(()) => changed.push(shown),
+                Err(err) => blocked.push(BlockedRule { file: shown, reason: block_reason(&err) }),
+            }
         }
     }
     Ok(changed)
@@ -534,7 +628,8 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let rule = "title: PW Guessing\nid: x\ncorrelation:\n    type: event_count\n    rules:\n        - incorrect_password\n    group-by:\n        - IpAddress\n    timespan: 5m\n    condition:\n        gte: 5\nlevel: medium\n---\ntitle: base\nid: y\nname: incorrect_password\n";
         std::fs::write(d.join("r.yml"), rule).unwrap();
-        let changed = enable_correlation_generate(&d).unwrap();
+        let mut blocked = Vec::new();
+        let changed = enable_correlation_generate(&d, &mut Retry::new(), &mut blocked).unwrap();
         assert_eq!(changed.len(), 1);
         let t = std::fs::read_to_string(d.join("r.yml")).unwrap();
         let first = t.split("\n---").next().unwrap();
@@ -542,7 +637,36 @@ mod tests {
         assert_eq!(v["correlation"]["generate"], serde_norway::Value::Bool(true));
         assert_eq!(v["correlation"]["type"], serde_norway::Value::String("event_count".into()));
         // idempotent
-        assert!(enable_correlation_generate(&d).unwrap().is_empty());
+        assert!(enable_correlation_generate(&d, &mut Retry::new(), &mut blocked).unwrap().is_empty());
+        assert!(blocked.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// Kaspersky blocked two of the installed rule files: every analysis died with "Access is denied" and the case stayed
+    /// without raw events. A file opened without sharing stands in for the block.
+    #[cfg(windows)]
+    #[test]
+    fn a_blocked_rule_file_does_not_stop_the_analysis() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = std::env::temp_dir().join(format!("soc-blocked-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let rules = d.join("dist").join("rules");
+        std::fs::create_dir_all(rules.join("config")).unwrap();
+        std::fs::write(rules.join("config").join("channel_abbreviations.txt"), "x").unwrap();
+        let rule = |id: &str| format!("title: T\nid: {id}\nlevel: high\ndetection:\n    selection:\n        Channel: Security\n    condition: selection\n");
+        std::fs::write(rules.join("ok.yml"), rule("11111111-1111-1111-1111-111111111111")).unwrap();
+        std::fs::write(rules.join("blocked.yml"), rule("22222222-2222-2222-2222-222222222222")).unwrap();
+        let hold = std::fs::OpenOptions::new().read(true).share_mode(0).open(rules.join("blocked.yml")).unwrap();
+        let dist = HayabusaDist { dir: d.join("dist"), exe: "e".into(), exe_sha256: "".into(), version: "4.4.0".into(), rules_commit: "".into() };
+        let case_rules = d.join("case").join("rules");
+        let r = prepare_rules_dir(&dist, &case_rules, &[], |_, _| {}).expect("the analysis goes on");
+        assert_eq!(r.rule_files, 1);
+        assert_eq!(r.blocked.len(), 1, "{:?}", r.blocked);
+        assert_eq!(r.blocked[0].file, "blocked.yml");
+        assert!(case_rules.join("ok.yml").exists() && !case_rules.join("blocked.yml").exists());
+        assert!(std::fs::read_to_string(case_rules.join("soc-tool-blocked-rules.txt")).unwrap().contains("blocked.yml"));
+        drop(hold);
+        let r = prepare_rules_dir(&dist, &case_rules, &[], |_, _| {}).unwrap();
+        assert_eq!((r.rule_files, r.blocked.len()), (2, 0));
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test]

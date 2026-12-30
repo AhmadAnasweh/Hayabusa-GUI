@@ -117,7 +117,7 @@ pub fn build_conns(c: &Connection) -> Result<usize> {
          WHERE e.kind IN ('logon','failed logon','rdp','share access','ntlm','kerberos','network connection','explicit credentials')
            AND se.kind IN ('host','ip') AND de.kind IN ('host','ip')",
     )?;
-    let tx = c.unchecked_transaction()?;
+    let tx = crate::store::begin(c)?;
     let mut n = 0usize;
     {
         let mut ins = tx.prepare("INSERT INTO conns(ts, src, src_kind, src_ip, dst, dst_kind, observed_on, proto, port, outcome, user, logon_type, event_id, uid) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)")?;
@@ -225,13 +225,17 @@ fn where_clause(r: &TopologyRequest, args: &mut Vec<Box<dyn rusqlite::ToSql>>) -
     w
 }
 
+/// Rows of `conns` that are logons. Sysmon 3 and Security 5156 only say that a connection was made: the visitors of a web
+/// server are not "successful logons from the internet".
+pub(crate) const LOGON: &str = "COALESCE(event_id, 0) NOT IN (3, 5156)";
+
 /// Aggregated endpoint graph for every topology view (zones, attack flow, radial, matrix).
 pub fn topology(c: &Connection, r: &TopologyRequest) -> Result<Value> {
     let mut args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
     let w = where_clause(r, &mut args);
     let sql = format!(
         "SELECT src, src_kind, dst, dst_kind, proto, COUNT(*) n, SUM(outcome='ok') ok, SUM(outcome='fail') fail, MIN(ts) f, MAX(ts) l, MAX(level) lv,
-                COUNT(DISTINCT user) users
+                SUM(outcome='ok' AND {LOGON}) logons
          FROM conns WHERE {w} GROUP BY src, dst, proto"
     );
     let mut st = c.prepare(&sql)?;
@@ -248,10 +252,11 @@ pub fn topology(c: &Connection, r: &TopologyRequest) -> Result<Value> {
         f: i64,
         l: i64,
         lv: i64,
+        logons: i64,
     }
     let rows: Vec<Row> = st
         .query_map(pr.as_slice(), |x| {
-            Ok(Row { src: x.get(0)?, sk: x.get(1)?, dst: x.get(2)?, dk: x.get(3)?, proto: x.get(4)?, n: x.get(5)?, ok: x.get(6)?, fail: x.get(7)?, f: x.get(8)?, l: x.get(9)?, lv: x.get(10)? })
+            Ok(Row { src: x.get(0)?, sk: x.get(1)?, dst: x.get(2)?, dk: x.get(3)?, proto: x.get(4)?, n: x.get(5)?, ok: x.get(6)?, fail: x.get(7)?, f: x.get(8)?, l: x.get(9)?, lv: x.get(10)?, logons: x.get(11)? })
         })?
         .collect::<Result<_, _>>()?;
     let case_hosts: HashSet<String> = c.prepare("SELECT DISTINCT host FROM files WHERE host IS NOT NULL AND host <> 'UNKNOWN'")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
@@ -266,6 +271,8 @@ pub fn topology(c: &Connection, r: &TopologyRequest) -> Result<Value> {
         l: i64,
         out_n: i64,
         in_n: i64,
+        /// successful logons that came from it
+        logons: i64,
     }
     let mut ext: HashMap<String, Agg> = HashMap::new();
     for row in &rows {
@@ -325,6 +332,7 @@ pub fn topology(c: &Connection, r: &TopologyRequest) -> Result<Value> {
             a.f = a.f.min(row.f);
             a.l = a.l.max(row.l);
             if is_src {
+                a.logons += row.logons;
                 a.out_n += row.n;
             } else {
                 a.in_n += row.n;
@@ -383,7 +391,7 @@ pub fn topology(c: &Connection, r: &TopologyRequest) -> Result<Value> {
         .map(|(k, a)| {
             let kind = kinds.get(k).cloned().unwrap_or_default();
             let label = if k == OK_EXTERNAL {
-                format!("Internet · {grouped_ok} more sources with successful logons")
+                if a.logons > 0 { format!("Internet · {grouped_ok} more sources with successful logons") } else { format!("Internet · {grouped_ok} more addresses") }
             } else if k == OTHER_EXTERNAL {
                 format!("Internet · {grouped_fail} failed-only sources")
             } else {
@@ -396,7 +404,7 @@ pub fn topology(c: &Connection, r: &TopologyRequest) -> Result<Value> {
             };
             let (alerts, alert_level) = alert_counts.get(k).copied().unwrap_or((0, 0));
             json!({
-                "id": k, "label": label, "kind": kind, "zone": zone, "count": a.n, "in": a.in_n, "out": a.out_n, "ok": a.ok, "fail": a.fail,
+                "id": k, "label": label, "kind": kind, "zone": zone, "count": a.n, "in": a.in_n, "out": a.out_n, "ok": a.ok, "fail": a.fail, "logons": a.logons,
                 "level": a.lv, "first_ts": a.f, "last_ts": a.l, "stage": stage.get(k).copied().unwrap_or(1), "case_host": case_hosts.contains(k),
                 "alerts": alerts, "alert_level": alert_level, "ips": host_ips.get(k).cloned().unwrap_or_default(),
                 "members": if k == OK_EXTERNAL { grouped_ok } else if k == OTHER_EXTERNAL { grouped_fail } else { 0 },
@@ -466,6 +474,11 @@ pub struct EdgeRequest {
     pub to_ts: Option<i64>,
     /// for the grouped internet node: addresses drawn individually (everything else is in the group)
     pub kept_external: Vec<String>,
+    /// the filters of the drawing: they decided there into which of the two groups an address went
+    pub protos: Vec<String>,
+    pub outcome: String,
+    pub min_level: i64,
+    pub focus: Option<String>,
 }
 
 fn edge_filter(r: &EdgeRequest, args: &mut Vec<Box<dyn rusqlite::ToSql>>) -> String {
@@ -484,7 +497,24 @@ fn edge_filter(r: &EdgeRequest, args: &mut Vec<Box<dyn rusqlite::ToSql>>) -> Str
             internal.extend((16..32).map(|o| format!("{name} LIKE '172.{o}.%'")));
             internal.extend((64..128).map(|o| format!("{name} LIKE '100.{o}.%'")));
             parts.push(format!("NOT ({})", internal.join(" OR ")));
-            let has_ok = format!("{name} IN (SELECT src FROM conns WHERE src_kind = 'ip' AND outcome = 'ok' AND ts BETWEEN ?1 AND ?2)");
+            // Had it a successful contact? In either direction: when only the addresses that connections came from were asked, the line from
+            // a computer to the internet opened with 0 events.
+            let mut seen = String::from("outcome = 'ok' AND ts BETWEEN ?1 AND ?2");
+            if r.outcome == "fail" {
+                seen.push_str(" AND 0"); // failures alone are drawn: nobody has one
+            }
+            if r.min_level > 0 {
+                seen.push_str(&format!(" AND level >= {}", r.min_level));
+            }
+            if !r.protos.is_empty() {
+                let ph: Vec<String> = r.protos.iter().map(|p| { args.push(Box::new(p.clone())); format!("?{}", args.len()) }).collect();
+                seen.push_str(&format!(" AND proto IN ({})", ph.join(",")));
+            }
+            if let Some(f) = r.focus.as_ref().filter(|f| !f.is_empty()) {
+                args.push(Box::new(f.clone()));
+                seen.push_str(&format!(" AND (src = ?{0} OR dst = ?{0})", args.len()));
+            }
+            let has_ok = format!("{name} IN (SELECT src FROM conns WHERE src_kind = 'ip' AND {seen} UNION SELECT dst FROM conns WHERE dst_kind = 'ip' AND {seen})");
             parts.push(if v == OK_EXTERNAL { has_ok } else { format!("NOT {has_ok}") });
             format!("({})", parts.join(" AND "))
         } else {
@@ -556,7 +586,7 @@ pub fn devices(c: &Connection) -> Result<Value> {
     let cout: HashMap<String, (i64, i64)> = c.prepare("SELECT src, COUNT(*), COUNT(DISTINCT dst) FROM conns GROUP BY src")?.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?))))?.collect::<Result<_, _>>()?;
     let ips = host_ip_map(c)?;
     let peers = query_json(c, "SELECT src, dst, COUNT(*) AS n, SUM(outcome='ok') AS ok, SUM(outcome='fail') AS fail, MAX(level) AS level, GROUP_CONCAT(DISTINCT proto) AS protos, MIN(ts) AS first_ts, MAX(ts) AS last_ts FROM conns WHERE src_kind='host' AND dst_kind='host' GROUP BY src, dst", &[])?;
-    let ext = query_json(c, "SELECT dst, COUNT(*) AS n, COUNT(DISTINCT src) AS sources, SUM(outcome='ok') AS ok, SUM(outcome='fail') AS fail FROM conns WHERE src_kind='ip' GROUP BY dst", &[])?;
+    let ext = query_json(c, "SELECT dst, COUNT(*) AS n, COUNT(DISTINCT src) AS sources, SUM(outcome='ok') AS ok, SUM(outcome='fail') AS fail, SUM(outcome='ok' AND COALESCE(event_id, 0) NOT IN (3, 5156)) AS logons FROM conns WHERE src_kind='ip' GROUP BY dst", &[])?;
     let out: Vec<Value> = hosts
         .into_iter()
         .map(|mut h| {
@@ -597,7 +627,7 @@ pub fn device_detail(c: &Connection, host: &str) -> Result<Value> {
         "conn_days": query_json(c, "SELECT (ts / 86400000000) * 86400000000 AS day, SUM(dst = ?1) AS inbound, SUM(src = ?1) AS outbound, SUM(outcome='fail' AND dst = ?1) AS fail FROM conns WHERE dst = ?1 OR src = ?1 GROUP BY day ORDER BY day", &p)?,
         // aggregate on the covering index first, then one row lookup per rule for its title
         "top_rules": query_json(c, "SELECT g.*, (SELECT a.rule_title FROM alerts a WHERE a.host = ?1 AND a.rule_id = g.rule_id LIMIT 1) AS rule_title, (SELECT a.source_name FROM alerts a WHERE a.host = ?1 AND a.rule_id = g.rule_id LIMIT 1) AS source_name FROM (SELECT rule_id, source, MAX(level_num) AS level, COUNT(*) AS n, MIN(ts) AS first_ts, MAX(ts) AS last_ts FROM alerts WHERE host = ?1 GROUP BY rule_id, source ORDER BY level DESC, n DESC LIMIT 40) g", &p)?,
-        "peers_in": query_json(c, "SELECT src, src_kind, GROUP_CONCAT(DISTINCT proto) AS protos, COUNT(*) AS n, SUM(outcome='ok') AS ok, SUM(outcome='fail') AS fail, MAX(level) AS level, MIN(ts) AS first_ts, MAX(ts) AS last_ts FROM conns WHERE dst = ?1 GROUP BY src ORDER BY (SUM(outcome='ok')>0) DESC, n DESC LIMIT 60", &p)?,
+        "peers_in": query_json(c, "SELECT src, src_kind, GROUP_CONCAT(DISTINCT proto) AS protos, COUNT(*) AS n, SUM(outcome='ok') AS ok, SUM(outcome='ok' AND COALESCE(event_id, 0) NOT IN (3, 5156)) AS logons, SUM(outcome='fail') AS fail, MAX(level) AS level, MIN(ts) AS first_ts, MAX(ts) AS last_ts FROM conns WHERE dst = ?1 GROUP BY src ORDER BY (SUM(outcome='ok')>0) DESC, n DESC LIMIT 60", &p)?,
         "peers_out": query_json(c, "SELECT dst, dst_kind, GROUP_CONCAT(DISTINCT proto) AS protos, COUNT(*) AS n, SUM(outcome='ok') AS ok, SUM(outcome='fail') AS fail, MAX(level) AS level, MIN(ts) AS first_ts, MAX(ts) AS last_ts FROM conns WHERE src = ?1 GROUP BY dst ORDER BY n DESC LIMIT 60", &p)?,
         "anomalies": query_json(c, "SELECT * FROM anomalies WHERE host = ?1 ORDER BY level_num DESC, ts LIMIT 300", &p)?,
         "users": query_json(c, "SELECT user, COUNT(*) AS n, SUM(kind='logon_success') AS ok, SUM(kind='logon_failed') AS fail, MIN(ts) AS first_ts, MAX(ts) AS last_ts FROM key_events WHERE host = ?1 AND kind IN ('logon_success','logon_failed') AND user IS NOT NULL GROUP BY user ORDER BY ok DESC, n DESC LIMIT 30", &p)?,
@@ -616,5 +646,76 @@ mod tests {
         assert!(is_internal_ip("100.70.1.1"));
         assert!(!is_internal_ip("18.130.100.204"));
         assert_eq!(subnet24("10.1.2.3"), "10.1.2.0/24");
+    }
+
+    fn case() -> (Connection, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!("soc-net-{}-{:?}.sqlite", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_file(&path);
+        let c = crate::store::open(&path).unwrap();
+        c.execute("INSERT INTO files(path, norm_path, sha256, size, host) VALUES ('a','a','x',1,'FS01'), ('b','b','y',1,'WEB02')", []).unwrap();
+        (c, path)
+    }
+    fn conn(c: &Connection, src: &str, dst: &str, proto: &str, outcome: &str, event_id: i64, level: i64) {
+        let kind = |x: &str| if x.contains('.') { "ip" } else { "host" };
+        c.execute("INSERT INTO conns(ts, src, src_kind, dst, dst_kind, proto, outcome, event_id, level, user, uid) VALUES (5, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'amy', 1)", rusqlite::params![src, kind(src), dst, kind(dst), proto, outcome, event_id, level]).unwrap();
+    }
+
+    /// Every line of the drawing that ends in one of the two groups of internet addresses, against the panel that opens with it.
+    #[test]
+    fn a_line_and_its_details_count_the_same() {
+        let (c, path) = case();
+        for i in 1..=9 {
+            conn(&c, &format!("8.8.8.{i}"), "WEB02", "HTTPS", "ok", 3, 0); // visitors
+            conn(&c, "FS01", &format!("9.9.9.{i}"), "HTTPS", "ok", 3, if i < 4 { 4 } else { 0 }); // data that leaves
+            conn(&c, &format!("7.7.7.{i}"), "FS01", "Network logon", "fail", 4625, 0); // guessing
+        }
+        conn(&c, "7.7.7.1", "WEB02", "HTTPS", "ok", 3, 0); // fails on FS01, visits WEB02
+        let mut lines = 0;
+        for (top, protos, outcome, min_level, focus) in [(0, vec![], "all", 0, None), (2, vec![], "all", 0, None), (0, vec!["HTTPS"], "all", 0, None), (0, vec!["Network logon"], "all", 0, None), (0, vec![], "fail", 0, None), (0, vec![], "ok", 0, None), (0, vec![], "all", 4, None), (0, vec![], "all", 0, Some("FS01"))] {
+            let protos: Vec<String> = protos.iter().map(|s: &&str| s.to_string()).collect();
+            let focus = focus.map(String::from);
+            let t = topology(&c, &TopologyRequest { top_external: top, protos: protos.clone(), outcome: outcome.into(), min_level, focus: focus.clone(), ..Default::default() }).unwrap();
+            let kept: Vec<String> = serde_json::from_value(t["kept_external"].clone()).unwrap();
+            for e in t["edges"].as_array().unwrap() {
+                let (s, d) = (e["source"].as_str().unwrap(), e["target"].as_str().unwrap());
+                if !is_group(s) && !is_group(d) {
+                    continue;
+                }
+                let p = edge_detail(&c, &EdgeRequest { src: s.into(), dst: d.into(), kept_external: kept.clone(), protos: protos.clone(), outcome: outcome.into(), min_level, focus: focus.clone(), ..Default::default() }).unwrap();
+                let of = |k: &str| p["protos"].as_array().unwrap().iter().filter(|x| protos.is_empty() || protos.iter().any(|q| x["proto"] == q.as_str())).map(|x| x[k].as_i64().unwrap()).sum::<i64>();
+                let n = match outcome { "ok" => of("ok"), "fail" => of("fail"), _ => of("n") };
+                if min_level == 0 {
+                    assert_eq!(n, e["count"].as_i64().unwrap(), "{s} -> {d}, {top} {protos:?} {outcome} {focus:?}");
+                } else {
+                    assert!(n >= e["count"].as_i64().unwrap() && n > 0, "{s} -> {d}, from level {min_level}"); // the panel has every severity
+                }
+                lines += 1;
+            }
+        }
+        assert!(lines >= 16, "{lines}");
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Visitors of a web server, and what a user's programs connect to, are no logons: not on the page of a device, not in the list of
+    /// addresses (which are looked up online in that order), not among the starting points of the indicator search.
+    #[test]
+    fn a_visit_is_no_logon() {
+        let (c, path) = case();
+        for _ in 0..5 {
+            conn(&c, "8.8.8.8", "WEB02", "HTTPS", "ok", 3, 0);
+        }
+        conn(&c, "7.7.7.7", "FS01", "RDP", "ok", 4624, 0);
+        let d = device_detail(&c, "WEB02").unwrap();
+        assert_eq!((&d["peers_in"][0]["ok"], &d["peers_in"][0]["logons"]), (&json!(5), &json!(0)));
+        let list = crate::intel::collect(&c).unwrap();
+        let of = |ip: &str| list.iter().position(|x| x["ip"] == ip).unwrap();
+        assert_eq!((&list[of("8.8.8.8")]["ok_in"], &list[of("7.7.7.7")]["ok_in"]), (&json!(0), &json!(1)));
+        assert!(of("7.7.7.7") < of("8.8.8.8"), "one logon is more relevant than five visits");
+        let s = crate::pivot::starting_points(&c).unwrap();
+        assert_eq!((&s["ip"][0]["value"], &s["ip"][0]["ok"], &s["ip"][1]["value"], &s["ip"][1]["ok"], &s["ip"][1]["n"]), (&json!("7.7.7.7"), &json!(1), &json!("8.8.8.8"), &json!(0), &json!(5)));
+        assert_eq!((&s["user"][0]["value"], &s["user"][0]["n"]), (&json!("amy"), &json!(1)));
+        drop(c);
+        let _ = std::fs::remove_file(path);
     }
 }

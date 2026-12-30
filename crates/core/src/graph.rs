@@ -171,6 +171,28 @@ fn sql_list(hosts: &[String]) -> String {
 /// the row, while `details` often lies on another page of the database (one more disk read for each of 20,000 markers).
 pub const THREAT_SQL: &str = "CASE WHEN instr(channel, 'Defender') > 0 AND instr(details, '\"Threat') > 0 AND json_valid(details) THEN COALESCE(json_extract(details, '$.Threat'), json_extract(details, '$.\"Threat Name\"'), json_extract(details, '$.ThreatName')) END";
 
+/// The lane a detection is drawn on. Correlation detections spanning several computers ("A ¦ B ¦ C") share one lane instead of
+/// one each.
+fn lane_sql(lane: &str) -> &'static str {
+    if lane == "user" {
+        "COALESCE(NULLIF(json_extract(users,'$[0]'),''),'(no user)')"
+    } else {
+        "CASE WHEN instr(host, '¦') > 0 THEN 'Cross-host correlations' ELSE host END"
+    }
+}
+
+/// The detections of some lanes, oldest first: exactly what the markers and squares of the timeline stand for. A search cannot ask
+/// for them: a user's lane is the first user of the event (a name also occurs elsewhere in it), and "(no user)" or "Cross-host
+/// correlations" are no values of a field.
+pub fn timeline_ids(c: &Connection, r: &TimelineRequest, lanes: &[String], cap: usize) -> Result<Value> {
+    let list = lanes.iter().map(|l| format!("'{}'", l.replace('\'', "''"))).collect::<Vec<_>>().join(",");
+    let sql = format!("SELECT id FROM alerts WHERE ts BETWEEN ?1 AND ?2 AND level_num >= ?3{} AND {} IN ({list}) ORDER BY ts, id", timeline_filter(r), lane_sql(&r.lane));
+    let mut ids: Vec<i64> = c.prepare(&sql)?.query_map(rusqlite::params![r.from_ts.unwrap_or(i64::MIN), r.to_ts.unwrap_or(i64::MAX), r.min_level], |x| x.get(0))?.collect::<Result<_, _>>()?;
+    let total = ids.len();
+    ids.truncate(cap);
+    Ok(json!({"total": total, "ids": ids}))
+}
+
 pub fn timeline(c: &Connection, r: &TimelineRequest) -> Result<Value> {
     let extra = timeline_filter(r);
     let (dmin, dmax): (Option<i64>, Option<i64>) = c.query_row(&format!("SELECT MIN(ts), MAX(ts) FROM alerts WHERE 1=1{extra}"), [], |x| Ok((x.get(0)?, x.get(1)?)))?;
@@ -178,8 +200,7 @@ pub fn timeline(c: &Connection, r: &TimelineRequest) -> Result<Value> {
     let lo = r.from_ts.or(dmin).unwrap_or(0);
     let hi = r.to_ts.or(dmax).unwrap_or(0);
     let max_items = if r.max_items == 0 { 4000 } else { r.max_items.min(50_000) };
-    // correlation detections spanning several computers ("A ¦ B ¦ C") share one lane instead of one each
-    let lane_col = if r.lane == "user" { "COALESCE(NULLIF(json_extract(users,'$[0]'),''),'(no user)')" } else { "CASE WHEN instr(host, '¦') > 0 THEN 'Cross-host correlations' ELSE host END" };
+    let lane_col = lane_sql(&r.lane);
     let n: i64 = c.query_row(&format!("SELECT COUNT(*) FROM alerts WHERE ts BETWEEN ?1 AND ?2 AND level_num >= ?3{extra}"), rusqlite::params![lo, hi, r.min_level], |x| x.get(0))?;
     let lanes = query_json(c, &format!("SELECT {lane_col} AS lane, COUNT(*) AS n, MAX(level_num) AS level FROM alerts WHERE ts BETWEEN ?1 AND ?2 AND level_num >= ?3{extra} GROUP BY lane ORDER BY level DESC, n DESC LIMIT 5000"), &[&lo, &hi, &r.min_level])?;
     let mut out = json!({"from_ts": lo, "to_ts": hi, "data_min": dmin.or(emin), "data_max": dmax.or(emax), "total": n, "lanes": lanes});
@@ -222,16 +243,49 @@ pub struct ProcTreeRequest {
     pub only_alerted: bool,
     pub search: String,
     pub limit: usize,
+    /// lowest severity that counts as "with detections" (2 = low; informational rules exist for every process start)
+    pub min_level: Option<i64>,
+    /// a process that is shown whatever the filters say, with its parents and children ("Show in process tree")
+    pub focus: Option<String>,
+}
+
+/// Cases from older builds: the Sysmon and 4688 records of the same process are paired when a page first needs them.
+fn paired(c: &Connection) -> Result<()> {
+    if crate::store::get_meta(c, "processes_paired")?.is_none() {
+        crate::links::pair_processes(c)?;
+    }
+    Ok(())
+}
+
+/// The process a detection belongs to: the one its event started, else the one named by its ProcessGuid.
+pub fn process_of(c: &Connection, uid: Option<i64>, guid: Option<&str>) -> Result<Option<Value>> {
+    paired(c)?;
+    let cols = "SELECT COALESCE(twin, pkey) AS pkey, host, image, pid, cmdline, user, parent_image FROM processes WHERE";
+    if let Some(u) = uid {
+        if let Some(p) = query_json(c, &format!("{cols} uid = ?1 LIMIT 1"), &[&u])?.into_iter().next() {
+            return Ok(Some(p));
+        }
+    }
+    match guid.filter(|g| !g.is_empty()) {
+        Some(g) => Ok(query_json(c, &format!("{cols} guid = ?1 LIMIT 1"), &[&g])?.into_iter().next()),
+        None => Ok(None),
+    }
 }
 
 pub fn process_hosts(c: &Connection) -> Result<Value> {
-    Ok(json!(query_json(c, "SELECT host, COUNT(*) AS n, SUM(source='Sysmon 1') AS sysmon, SUM(source='Security 4688') AS sec4688 FROM processes GROUP BY host ORDER BY n DESC", &[])?))
+    paired(c)?;
+    Ok(json!(query_json(c, "SELECT host, SUM(twin IS NULL) AS n, SUM(source='Sysmon 1') AS sysmon, SUM(source='Security 4688') AS sec4688 FROM processes GROUP BY host ORDER BY n DESC", &[])?))
 }
+
+/// Adds the parents of the processes in a temporary list to it.
+const PARENTS: &str = "INSERT OR IGNORE INTO {T} SELECT COALESCE(par.twin, p.parent_key) FROM processes p JOIN {T} k ON k.pkey = p.pkey LEFT JOIN processes par ON par.pkey = p.parent_key WHERE p.parent_key IS NOT NULL;";
 
 pub fn process_tree(c: &Connection, r: &ProcTreeRequest) -> Result<Value> {
     let lo = r.from_ts.unwrap_or(i64::MIN);
     let hi = r.to_ts.unwrap_or(i64::MAX);
     let limit = if r.limit == 0 { 5000 } else { r.limit.min(20000) } as i64;
+    paired(c)?;
+    let min_level = r.min_level.unwrap_or(2).clamp(1, 5);
     // alert counts per process: by ProcessGuid (Sysmon) or by the creation event uid (4688)
     let t0 = std::time::Instant::now();
     // Two indexed joins (by ProcessGuid, and by the creation event uid) instead of one OR join.
@@ -241,11 +295,11 @@ pub fn process_tree(c: &Connection, r: &ProcTreeRequest) -> Result<Value> {
     )?;
     c.execute(
         "CREATE TEMP TABLE palerts AS SELECT pkey, COUNT(*) AS n, MAX(lv) AS lv FROM (
-            SELECT p.pkey, a.id, a.level_num AS lv FROM processes p JOIN alerts a ON a.process_guid = p.guid WHERE p.host = ?1 AND p.guid IS NOT NULL AND a.level_num >= 2
+            SELECT COALESCE(p.twin, p.pkey) AS pkey, a.id, a.level_num AS lv FROM processes p JOIN alerts a ON a.process_guid = p.guid WHERE p.host = ?1 AND p.guid IS NOT NULL AND a.level_num >= ?2
             UNION
-            SELECT p.pkey, a.id, a.level_num AS lv FROM processes p JOIN alerts a ON a.uid = p.uid WHERE p.host = ?1 AND a.level_num >= 2
+            SELECT COALESCE(p.twin, p.pkey) AS pkey, a.id, a.level_num AS lv FROM processes p JOIN alerts a ON a.uid = p.uid WHERE p.host = ?1 AND a.level_num >= ?2
          ) GROUP BY pkey",
-        rusqlite::params![r.host.to_ascii_uppercase()],
+        rusqlite::params![r.host.to_ascii_uppercase(), min_level],
     )?;
     c.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS temp.palerts_pk ON palerts(pkey); DROP TABLE IF EXISTS temp.pnet;")?;
     c.execute("CREATE TEMP TABLE pnet AS SELECT process_guid, COUNT(*) AS n FROM net_conns WHERE host = ?1 AND process_guid IS NOT NULL GROUP BY process_guid", rusqlite::params![r.host.to_ascii_uppercase()])?;
@@ -253,13 +307,28 @@ pub fn process_tree(c: &Connection, r: &ProcTreeRequest) -> Result<Value> {
     if std::env::var("SOC_TIMING").is_ok() { eprintln!("palerts {:?}", t0.elapsed()); }
     let search = format!("%{}%", r.search.to_ascii_lowercase());
     let mut sql = String::from(
-        "SELECT p.pkey, p.uid, p.host, p.guid, p.pid, p.ppid, p.parent_key, p.image, p.cmdline, p.parent_image, p.user, p.logon_id, p.integrity, p.ts, p.source,
+        "SELECT p.pkey, p.uid, p.host, p.guid, p.pid, p.ppid, COALESCE(par.twin, p.parent_key) AS parent_key, p.image, p.cmdline, p.parent_image, p.user, p.logon_id, p.integrity, p.ts, p.source,
                 COALESCE(pa.n,0) AS alerts, COALESCE(pa.lv,0) AS level,
                 COALESCE(nc.n, 0) AS net
          FROM processes p LEFT JOIN palerts pa ON pa.pkey = p.pkey
          LEFT JOIN pnet nc ON nc.process_guid = p.guid
-         WHERE p.host = ?1 AND p.ts BETWEEN ?2 AND ?3",
+         LEFT JOIN processes par ON par.pkey = p.parent_key
+         WHERE p.host = ?1 AND p.twin IS NULL AND ((p.ts BETWEEN ?2 AND ?3",
     );
+    // the process asked for, up to 12 parents and everything it started (3 levels)
+    c.execute_batch("DROP TABLE IF EXISTS temp.pfocus; CREATE TEMP TABLE pfocus(pkey TEXT PRIMARY KEY); DROP TABLE IF EXISTS temp.pup; CREATE TEMP TABLE pup(pkey TEXT PRIMARY KEY);")?;
+    if let Some(k) = r.focus.as_deref().filter(|k| !k.is_empty()) {
+        c.execute("INSERT INTO pfocus(pkey) VALUES (COALESCE((SELECT twin FROM processes WHERE pkey = ?1), ?1))", [k])?;
+        c.execute_batch("INSERT INTO pup SELECT pkey FROM pfocus;")?;
+        for _ in 0..3 {
+            // children of either record of the process
+            c.execute_batch("INSERT OR IGNORE INTO pfocus SELECT COALESCE(p.twin, p.pkey) FROM processes p JOIN processes par ON par.pkey = p.parent_key JOIN pfocus k ON k.pkey = COALESCE(par.twin, par.pkey) LIMIT 2000;")?;
+        }
+        for _ in 0..12 {
+            c.execute_batch(&PARENTS.replace("{T}", "pup"))?;
+        }
+        c.execute_batch("INSERT OR IGNORE INTO pfocus SELECT pkey FROM pup;")?;
+    }
     if r.only_alerted {
         // alerted processes plus their ancestors (up to 6 levels) so the chain that led to them is visible
         c.execute_batch(
@@ -267,14 +336,14 @@ pub fn process_tree(c: &Connection, r: &ProcTreeRequest) -> Result<Value> {
              INSERT OR IGNORE INTO pkeep SELECT pkey FROM palerts;",
         )?;
         for _ in 0..6 {
-            c.execute_batch("INSERT OR IGNORE INTO pkeep SELECT p.parent_key FROM processes p JOIN pkeep k ON k.pkey = p.pkey WHERE p.parent_key IS NOT NULL;")?;
+            c.execute_batch(&PARENTS.replace("{T}", "pkeep"))?;
         }
         sql.push_str(" AND p.pkey IN (SELECT pkey FROM pkeep)");
     }
     if !r.search.is_empty() {
         sql.push_str(" AND (LOWER(p.image) LIKE ?5 OR LOWER(p.cmdline) LIKE ?5 OR LOWER(COALESCE(p.user,'')) LIKE ?5)");
     }
-    sql.push_str(" ORDER BY p.ts LIMIT ?4");
+    sql.push_str(") OR p.pkey IN (SELECT pkey FROM pfocus)) ORDER BY (p.pkey IN (SELECT pkey FROM pfocus)) DESC, p.ts LIMIT ?4");
     let host = r.host.to_ascii_uppercase();
     let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(host), Box::new(lo), Box::new(hi), Box::new(limit)];
     if !r.search.is_empty() {
@@ -302,20 +371,35 @@ pub fn process_tree(c: &Connection, r: &ProcTreeRequest) -> Result<Value> {
 }
 
 pub fn process_detail(c: &Connection, pkey: &str) -> Result<Value> {
+    paired(c)?;
+    let pkey: String = c.query_row("SELECT COALESCE(twin, pkey) FROM processes WHERE pkey = ?1", [pkey], |r| r.get(0)).unwrap_or_else(|_| pkey.to_string());
     let p = query_json(c, "SELECT * FROM processes WHERE pkey = ?1", &[&pkey])?;
-    let Some(p) = p.into_iter().next() else { return Ok(Value::Null) };
+    let Some(mut p) = p.into_iter().next() else { return Ok(Value::Null) };
     let guid = p["guid"].as_str().unwrap_or("").to_string();
     let uid = p["uid"].as_i64().unwrap_or(0);
-    let alerts = query_json(c, "SELECT id, ts, rule_title, level, level_num, uid, event_id, channel, mitre_tags FROM alerts WHERE (process_guid = ?1 AND ?1 <> '') OR uid = ?2 ORDER BY ts LIMIT 2000", &[&guid, &uid])?;
+    // the same start as Security 4688 recorded it
+    let twin = query_json(c, "SELECT uid, user, logon_id, integrity, cmdline FROM processes WHERE twin = ?1 LIMIT 1", &[&pkey])?.into_iter().next();
+    let uid2 = twin.as_ref().and_then(|t| t["uid"].as_i64()).unwrap_or(uid);
+    if let Some(t) = &twin {
+        p["source"] = json!("Sysmon 1 and Security 4688");
+        for k in ["user", "logon_id", "integrity", "cmdline"] {
+            if p[k].as_str().map(|s| s.is_empty()).unwrap_or(true) {
+                p[k] = t[k].clone();
+            }
+        }
+    }
+    let alerts = query_json(c, "SELECT id, ts, rule_title, level, level_num, uid, event_id, channel, mitre_tags FROM alerts WHERE (process_guid = ?1 AND ?1 <> '') OR uid = ?2 OR uid = ?3 ORDER BY ts, level_num DESC LIMIT 2000", &[&guid, &uid, &uid2])?;
+    // written on either of the two records of the process
+    let annotation = query_json(c, "SELECT * FROM annotations WHERE target_kind = 'process' AND (target_id = ?1 OR target_id IN (SELECT pkey FROM processes WHERE twin = ?1)) ORDER BY target_id = ?1 DESC LIMIT 1", &[&pkey])?.into_iter().next();
     let net = query_json(c, "SELECT uid, ts, src_ip, src_port, dst_ip, dst_port, dst_host, protocol, initiated FROM net_conns WHERE process_guid = ?1 AND ?1 <> '' ORDER BY ts LIMIT 2000", &[&guid])?;
-    let children = query_json(c, "SELECT pkey, image, cmdline, ts, pid FROM processes WHERE parent_key = ?1 ORDER BY ts LIMIT 500", &[&pkey])?;
-    let parent = query_json(c, "SELECT pkey, image, cmdline, ts, pid FROM processes WHERE pkey = ?1", &[&p["parent_key"].as_str().unwrap_or("")])?;
-    let mut uids: Vec<i64> = vec![uid];
+    let children = query_json(c, "SELECT p.pkey, p.image, p.cmdline, p.ts, p.pid FROM processes p JOIN processes par ON par.pkey = p.parent_key WHERE p.twin IS NULL AND (par.pkey = ?1 OR par.twin = ?1) ORDER BY p.ts LIMIT 500", &[&pkey])?;
+    let parent = query_json(c, "SELECT COALESCE(twin, pkey) AS pkey, image, cmdline, ts, pid FROM processes WHERE pkey = ?1", &[&p["parent_key"].as_str().unwrap_or("")])?;
+    let mut uids: Vec<i64> = vec![uid, uid2];
     uids.extend(alerts.iter().filter_map(|a| a["uid"].as_i64()));
     uids.extend(net.iter().filter_map(|n| n["uid"].as_i64()));
     uids.sort();
     uids.dedup();
-    Ok(json!({"process": p, "alerts": alerts, "network": net, "children": children, "parent": parent.into_iter().next(), "event_uids": uids}))
+    Ok(json!({"annotation": annotation, "process": p, "alerts": alerts, "network": net, "children": children, "parent": parent.into_iter().next(), "event_uids": uids}))
 }
 
 #[cfg(test)]
@@ -341,5 +425,92 @@ mod tests {
             assert_eq!(g["t"].as_str().map(String::from), crate::inv::threat_name(Some(d), None), "{d}");
         }
         assert_eq!(got[1]["t"], "Trojan:PowerShell/Powersploit.M");
+    }
+}
+
+#[cfg(test)]
+mod lane_tests {
+    use super::*;
+
+    /// A square of a lane says how many detections it holds; adding them put every detection of the period on the timeline when
+    /// the lane was no single computer.
+    #[test]
+    fn the_ids_of_a_lane_are_what_the_lane_counts() {
+        let dir = std::env::temp_dir().join(format!("soc-lanes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = crate::store::open(&dir.join("case.sqlite")).unwrap();
+        let add = |id: i64, ts: i64, host: &str, users: &str, lv: i64, source: &str| {
+            c.execute("INSERT INTO alerts(id, ts, host, level_num, level, rule_title, raw_sha256, users, source) VALUES (?1,?2,?3,?4,'x','r','',?5,?6)", rusqlite::params![id, ts, host, lv, users, source]).unwrap();
+        };
+        add(1, 10, "PC1", r#"["CORP\\anna","CORP\\SYSTEM"]"#, 2, "hayabusa");
+        add(2, 20, "PC2", r#"["CORP\\svc","CORP\\anna"]"#, 3, "hayabusa"); // anna is in it, but it is the lane of svc
+        add(3, 30, "PC1 ¦ PC2", "[]", 4, "hayabusa");
+        add(4, 40, "PC1", "[]", 1, "hayabusa");
+        add(5, 50, "O'NEIL", "[]", 5, "custom");
+        let lanes = |lane: &str| timeline(&c, &TimelineRequest { lane: lane.into(), min_level: 1, ..Default::default() }).unwrap()["lanes"].as_array().unwrap().clone();
+        let ids = |lane: &str, of: &[&str], r: TimelineRequest| timeline_ids(&c, &TimelineRequest { lane: lane.into(), ..r }, &of.iter().map(|s| s.to_string()).collect::<Vec<_>>(), 100).unwrap();
+        for lane in ["host", "user"] {
+            for l in lanes(lane) {
+                assert_eq!(ids(lane, &[l["lane"].as_str().unwrap()], Default::default())["total"], l["n"], "{lane} {l}");
+            }
+        }
+        assert_eq!(ids("host", &["Cross-host correlations"], Default::default())["ids"], json!([3]));
+        assert_eq!(ids("user", &["CORP\\anna"], Default::default())["ids"], json!([1]));
+        assert_eq!(ids("user", &["(no user)"], Default::default())["ids"], json!([3, 4, 5]));
+        assert_eq!(ids("user", &["(no user)"], TimelineRequest { from_ts: Some(35), min_level: 2, sources: "custom".into(), ..Default::default() })["ids"], json!([5]));
+        assert_eq!(ids("host", &["O'NEIL", "PC1"], Default::default())["ids"], json!([1, 4, 5]));
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod process_tests {
+    use super::*;
+
+    /// services.exe -> cmd.exe -> whoami.exe, each recorded by Sysmon and by Security 4688; a fourth process only by 4688.
+    #[test]
+    fn one_process_recorded_twice_is_one_process() {
+        let dir = std::env::temp_dir().join(format!("soc-twins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = crate::store::open(&dir.join("case.sqlite")).unwrap();
+        let add = |pkey: &str, uid: i64, guid: Option<&str>, pid: i64, parent: Option<&str>, image: &str, ts: i64, source: &str| {
+            c.execute("INSERT INTO processes(pkey, uid, host, guid, pid, parent_key, image, cmdline, ts, source) VALUES (?1,?2,'H',?3,?4,?5,?6,?6,?7,?8)", rusqlite::params![pkey, uid, guid, pid, parent, image, ts, source]).unwrap();
+        };
+        let s = 1_000_000;
+        add("s1", 1, Some("g1"), 10, None, "C:\\services.exe", 100 * s, "Sysmon 1");
+        add("s2", 2, Some("g2"), 20, Some("s1"), "C:\\cmd.exe", 200 * s, "Sysmon 1");
+        add("s3", 3, Some("g3"), 30, Some("s2"), "C:\\whoami.exe", 300 * s, "Sysmon 1");
+        add("a1", 11, None, 10, None, "C:\\Services.exe", 100 * s + 40_000, "Security 4688");
+        add("a2", 12, None, 20, Some("a1"), "C:\\cmd.exe", 200 * s - 30_000, "Security 4688");
+        add("a3", 13, None, 30, Some("a2"), "C:\\whoami.exe", 300 * s + 10_000, "Security 4688");
+        add("a4", 14, None, 40, Some("a2"), "C:\\net.exe", 400 * s, "Security 4688");
+        // the same process ID used again an hour later is another process
+        add("a5", 15, None, 20, None, "C:\\cmd.exe", 4000 * s, "Security 4688");
+        for (id, uid, guid, lv) in [(1, 2, Some("g2"), 4), (2, 12, None, 5), (3, 14, None, 3)] {
+            c.execute("INSERT INTO alerts(id, uid, ts, host, level_num, level, rule_title, raw_sha256, process_guid) VALUES (?1,?2,0,'H',?3,'x','r','', ?4)", rusqlite::params![id, uid, lv, guid]).unwrap();
+        }
+        let t = process_tree(&c, &ProcTreeRequest { host: "h".into(), ..Default::default() }).unwrap();
+        let got: Vec<(&str, Option<&str>, i64, i64)> = t["processes"].as_array().unwrap().iter().map(|p| (p["pkey"].as_str().unwrap(), p["parent_key"].as_str(), p["alerts"].as_i64().unwrap(), p["level"].as_i64().unwrap())).collect();
+        assert_eq!(got, vec![("s1", None, 0, 0), ("s2", Some("s1"), 2, 5), ("s3", Some("s2"), 0, 0), ("a4", Some("s2"), 1, 3), ("a5", None, 0, 0)]);
+        assert_eq!(process_hosts(&c).unwrap()[0]["n"], 5);
+        // a detection on the 4688 record leads to the one process, with the detections and children of both records
+        assert_eq!(process_of(&c, Some(12), None).unwrap().unwrap()["pkey"], "s2");
+        let d = process_detail(&c, "a2").unwrap();
+        assert_eq!(d["process"]["pkey"], "s2");
+        assert_eq!(d["alerts"].as_array().unwrap().len(), 2);
+        assert_eq!(d["children"].as_array().unwrap().iter().map(|x| x["pkey"].as_str().unwrap()).collect::<Vec<_>>(), vec!["s3", "a4"]);
+        // a note written on the 4688 record (by an older version) is shown on the one process
+        assert_eq!(d["annotation"], Value::Null);
+        c.execute("INSERT INTO annotations(target_kind, target_id, tag, note, created, updated) VALUES ('process', 'a2', 'suspicious', 'opened by hand', '', '')", []).unwrap();
+        assert_eq!(process_detail(&c, "s2").unwrap()["annotation"]["note"], "opened by hand");
+        // the severity filter keeps the parents of what it finds; the focused process is shown whatever the filter says
+        let ids = |r: ProcTreeRequest| process_tree(&c, &r).unwrap()["processes"].as_array().unwrap().iter().map(|p| p["pkey"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(ProcTreeRequest { host: "H".into(), only_alerted: true, min_level: Some(5), ..Default::default() }), vec!["s1", "s2"]);
+        assert_eq!(ids(ProcTreeRequest { host: "H".into(), search: "nothing".into(), focus: Some("a3".into()), ..Default::default() }), vec!["s1", "s2", "s3"]);
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

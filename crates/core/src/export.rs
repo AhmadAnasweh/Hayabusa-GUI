@@ -109,13 +109,24 @@ fn alerts_in(case: &Case, req: &ExportRequest, limit: i64) -> Result<Vec<Value>>
         &c,
         "SELECT a.id, a.ts, a.host, a.computer, a.channel, a.event_id, a.record_id, a.level, a.level_num, a.rule_title, a.rule_id, a.rule_file,
                 a.rule_modified, a.rule_status, a.mitre_tactics, a.mitre_tags, a.details, a.evtx_file, a.uid, a.is_correlation, f.sha256 AS evtx_sha256,
-                r.sha256 AS rule_sha256, n.tag AS annotation_tag, n.note AS annotation_note
+                r.sha256 AS rule_sha256, m.verdict AS annotation_tag, m.note AS annotation_note, m.phase AS analyst_phase, COALESCE(m.on_timeline, 0) > 0 AS on_timeline
          FROM alerts a LEFT JOIN files f ON f.id = a.file_id LEFT JOIN rules r ON r.rule_id = a.rule_id
-         LEFT JOIN annotations n ON n.target_kind = 'alert' AND n.target_id = CAST(a.id AS TEXT)
+         LEFT JOIN inv_marks m ON m.alert_id = a.id
          WHERE a.ts BETWEEN ?1 AND ?2 AND a.level_num >= ?3 ORDER BY a.ts LIMIT ?4",
         &[&req.from_ts.unwrap_or(i64::MIN), &req.to_ts.unwrap_or(i64::MAX), &req.min_level, &limit],
     )
 }
+
+/// What the analyst said about a detection, in one line: "Execution · malicious · note".
+fn analyst(a: &Value) -> String {
+    ["analyst_phase", "annotation_tag", "annotation_note"].iter().filter_map(|k| a[*k].as_str().map(str::trim).filter(|s| !s.is_empty())).collect::<Vec<_>>().join(" · ")
+}
+/// The same for a row of `inv::annotations` (detections, events, entities, links, processes): its tags, without the note.
+fn tags_of(a: &Value) -> String {
+    ["phase", "tag"].iter().filter_map(|k| a[*k].as_str().map(str::trim).filter(|s| !s.is_empty())).collect::<Vec<_>>().join(" · ")
+}
+/// Reports list at most so many annotations (the newest); the CSV and JSON timelines have the marks of every detection.
+const MAX_ANNOTATIONS: i64 = 2000;
 
 fn provenance_html(p: &Value) -> String {
     let h = &p["hayabusa"];
@@ -187,14 +198,15 @@ pub fn html_report(case: &Case, req: &ExportRequest) -> Result<String> {
     let prov = case.provenance()?;
     let sum = narrative::summary(case, &SummaryRequest { from_ts: req.from_ts, to_ts: req.to_ts, min_level: req.min_level.max(2), max_sentences: 2000, ..Default::default() })?;
     let alerts = alerts_in(case, req, if req.format == "pdf" { 3000 } else { 20000 })?;
-    let (links, annotations, skew) = {
+    let (links, (mut annotations, annotated), skew) = {
         let c = case.db.lock();
         (
             query_json(&c, "SELECT * FROM links WHERE ts BETWEEN ?1 AND ?2 ORDER BY ts LIMIT 5000", &[&req.from_ts.unwrap_or(i64::MIN), &req.to_ts.unwrap_or(i64::MAX)])?,
-            query_json(&c, "SELECT target_kind, target_id, tag, note, updated FROM annotations ORDER BY updated", &[])?,
+            crate::inv::annotations(&c, "", MAX_ANNOTATIONS)?,
             crate::links::skew_report(&c)?,
         )
     };
+    annotations.reverse(); // in the order in which they were made
     let m = case.manifest.read().clone();
     let title = if req.title.is_empty() { format!("Incident report: {}", m.name) } else { req.title.clone() };
     let range = format!(
@@ -253,7 +265,7 @@ pub fn html_report(case: &Case, req: &ExportRequest) -> Result<String> {
         }
         h.push_str("</table>");
     }
-    h.push_str(&format!("<h2>Detections ({} shown)</h2><input class='filter' placeholder='Filter rows…' oninput='filt(this.value)' aria-label='Filter detections'><table class='grid' id='alerts'><tr><th>Time (UTC)</th><th>Host</th><th>Level</th><th>Rule</th><th>ATT&amp;CK</th><th>Source</th><th>Details</th><th>Analyst tag</th></tr>", alerts.len()));
+    h.push_str(&format!("<h2>Detections ({} shown)</h2><input class='filter' placeholder='Filter rows…' oninput='filt(this.value)' aria-label='Filter detections'><table class='grid' id='alerts'><tr><th>Time (UTC)</th><th>Host</th><th>Level</th><th>Rule</th><th>ATT&amp;CK</th><th>Source</th><th>Details</th><th>Analyst</th></tr>", alerts.len()));
     for a in &alerts {
         let lv = a["level_num"].as_i64().unwrap_or(0);
         let tags: Vec<String> = serde_json::from_str(a["mitre_tags"].as_str().unwrap_or("[]")).unwrap_or_default();
@@ -264,13 +276,18 @@ pub fn html_report(case: &Case, req: &ExportRequest) -> Result<String> {
             esc(a["rule_title"].as_str().unwrap_or("")), esc(a["rule_id"].as_str().unwrap_or("")), esc(a["rule_modified"].as_str().unwrap_or("")), esc(a["rule_file"].as_str().unwrap_or("")),
             esc(&format!("{} {}", tac.join(", "), tags.join(", "))), esc(a["channel"].as_str().unwrap_or("")), a["event_id"], a["record_id"],
             esc(a["evtx_file"].as_str().unwrap_or("")), esc(&a["details"].as_str().unwrap_or("").chars().take(600).collect::<String>()),
-            esc(&format!("{} {}", a["annotation_tag"].as_str().unwrap_or(""), a["annotation_note"].as_str().unwrap_or("")))
+            esc(&analyst(a))
         ));
     }
     h.push_str("</table>");
-    h.push_str("<h2>Analyst annotations</h2><table class='grid'><tr><th>Target</th><th>Tag</th><th>Note</th><th>Updated</th></tr>");
+    h.push_str("<h2>Analyst annotations</h2>");
+    if annotated > annotations.len() as i64 {
+        h.push_str(&format!("<p class='sub'>The newest {} of {annotated}. The CSV and JSON timelines have the marks of every detection.</p>", annotations.len()));
+    }
+    h.push_str("<table class='grid'><tr><th>Target</th><th>Phase, verdict or tag</th><th>Note</th><th>Updated</th></tr>");
     for a in &annotations {
-        h.push_str(&format!("<tr><td>{} {}</td><td><span class='tag'>{}</span></td><td>{}</td><td>{}</td></tr>", esc(a["target_kind"].as_str().unwrap_or("")), esc(a["target_id"].as_str().unwrap_or("")), esc(a["tag"].as_str().unwrap_or("")), esc(a["note"].as_str().unwrap_or("")), esc(a["updated"].as_str().unwrap_or(""))));
+        let name = a["target_label"].as_str().or(a["target_id"].as_str()).unwrap_or("");
+        h.push_str(&format!("<tr><td>{}: {}</td><td><span class='tag'>{}</span></td><td>{}</td><td>{}</td></tr>", if a["target_kind"] == "alert" { "detection".into() } else { esc(a["target_kind"].as_str().unwrap_or("")) }, esc(name), esc(&tags_of(a)), esc(a["note"].as_str().unwrap_or("")), esc(a["updated"].as_str().unwrap_or(""))));
     }
     h.push_str("</table>");
     if req.include_events {
@@ -301,10 +318,25 @@ fn find_edge() -> Option<PathBuf> {
     None
 }
 
+/// The file:// address of a file. A case may be called "Incident #4471": everything after a # is a place inside the page, so Edge looked for
+/// another file, and no PDF ever came.
+fn file_url(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    let s = s.strip_prefix("//?/").unwrap_or(&s);
+    let mut u = String::from(if s.starts_with("//") { "file:" } else { "file:///" });
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b':' | b'-' | b'_' | b'.' | b'~' => u.push(b as char),
+            _ => u.push_str(&format!("%{b:02X}")),
+        }
+    }
+    u
+}
+
 pub fn print_pdf(html: &Path, pdf: &Path) -> Result<()> {
     let edge = find_edge().context("PDF export needs Microsoft Edge (msedge.exe), which was not found. Export HTML and print it to PDF instead.")?;
     let profile = std::env::temp_dir().join(format!("soc-tool-pdf-{}", std::process::id()));
-    let url = format!("file:///{}", html.to_string_lossy().replace('\\', "/"));
+    let url = file_url(html);
     let mut cmd = std::process::Command::new(edge);
     cmd.args([
         "--headless=new", "--disable-gpu", "--no-first-run", "--disable-extensions", "--no-pdf-header-footer",
@@ -347,10 +379,14 @@ fn docx_report(case: &Case, req: &ExportRequest, out: &Path) -> Result<()> {
     let prov = case.provenance()?;
     let sum = narrative::summary(case, &SummaryRequest { from_ts: req.from_ts, to_ts: req.to_ts, min_level: req.min_level.max(2), max_sentences: 1000, ..Default::default() })?;
     let alerts = alerts_in(case, req, 2000)?;
-    let links = {
+    let (links, (mut annotations, annotated)) = {
         let c = case.db.lock();
-        query_json(&c, "SELECT ts, src_host, dst_host, label, confidence, skew_dependent, condition FROM links WHERE ts BETWEEN ?1 AND ?2 ORDER BY ts LIMIT 2000", &[&req.from_ts.unwrap_or(i64::MIN), &req.to_ts.unwrap_or(i64::MAX)])?
+        (
+            query_json(&c, "SELECT ts, src_host, dst_host, label, confidence, skew_dependent, condition FROM links WHERE ts BETWEEN ?1 AND ?2 ORDER BY ts LIMIT 2000", &[&req.from_ts.unwrap_or(i64::MIN), &req.to_ts.unwrap_or(i64::MAX)])?,
+            crate::inv::annotations(&c, "", MAX_ANNOTATIONS)?,
+        )
     };
+    annotations.reverse();
     let name = case.manifest.read().name.clone();
     let p = |t: &str| Paragraph::new().add_run(Run::new().add_text(t));
     let hd = |t: &str, sz: usize| Paragraph::new().add_run(Run::new().add_text(t).bold().size(sz));
@@ -376,16 +412,28 @@ fn docx_report(case: &Case, req: &ExportRequest, out: &Path) -> Result<()> {
     }
     d = d.add_table(Table::new(rows));
     d = d.add_paragraph(hd("Detections", 28));
-    let mut rows = vec![TableRow::new(vec![hcell("Time (UTC)"), hcell("Host"), hcell("Level"), hcell("Rule (ID)"), hcell("ATT&CK"), hcell("Source")])];
+    let mut rows = vec![TableRow::new(vec![hcell("Time (UTC)"), hcell("Host"), hcell("Level"), hcell("Rule (ID)"), hcell("ATT&CK"), hcell("Source"), hcell("Analyst")])];
     for a in &alerts {
         let tags: Vec<String> = serde_json::from_str(a["mitre_tags"].as_str().unwrap_or("[]")).unwrap_or_default();
         rows.push(TableRow::new(vec![
             cell(&iso_utc(a["ts"].as_i64().unwrap_or(0))), cell(a["host"].as_str().unwrap_or("")), cell(a["level"].as_str().unwrap_or("")),
             cell(&format!("{} ({})", a["rule_title"].as_str().unwrap_or(""), a["rule_id"].as_str().unwrap_or(""))), cell(&tags.join(", ")),
-            cell(&format!("{} {} record {}", a["channel"].as_str().unwrap_or(""), a["event_id"], a["record_id"])),
+            cell(&format!("{} {} record {}", a["channel"].as_str().unwrap_or(""), a["event_id"], a["record_id"])), cell(&analyst(a)),
         ]));
     }
     d = d.add_table(Table::new(rows));
+    if !annotations.is_empty() {
+        d = d.add_paragraph(hd("Analyst annotations", 28));
+        if annotated > annotations.len() as i64 {
+            d = d.add_paragraph(p(&format!("The newest {} of {annotated}. The CSV and JSON timelines have the marks of every detection.", annotations.len())));
+        }
+        let mut rows = vec![TableRow::new(vec![hcell("Target"), hcell("Phase, verdict or tag"), hcell("Note")])];
+        for a in &annotations {
+            let kind = if a["target_kind"] == "alert" { "detection" } else { a["target_kind"].as_str().unwrap_or("") };
+            rows.push(TableRow::new(vec![cell(&format!("{kind}: {}", a["target_label"].as_str().or(a["target_id"].as_str()).unwrap_or(""))), cell(&tags_of(a)), cell(a["note"].as_str().unwrap_or(""))]));
+        }
+        d = d.add_table(Table::new(rows));
+    }
     d = d.add_paragraph(hd("Provenance", 28));
     d = d.add_paragraph(p(&format!("Generated {} by {} {}. Hayabusa exe SHA-256 {}. Rule-set hash {} ({} files).", prov["generated"].as_str().unwrap_or(""), prov["tool"].as_str().unwrap_or(""), prov["tool_version"].as_str().unwrap_or(""), prov["hayabusa"]["exe_sha256"].as_str().unwrap_or(""), prov["hayabusa"]["rules_hash"].as_str().unwrap_or(""), prov["hayabusa"]["rule_files"])));
     let mut rows = vec![TableRow::new(vec![hcell("Input file"), hcell("Host"), hcell("SHA-256")])];
@@ -410,14 +458,14 @@ fn csv_timeline(case: &Case, req: &ExportRequest, out: &Path) -> Result<()> {
     let mut w = csv::Writer::from_path(out)?;
     w.write_record([
         "timestamp_utc", "host", "computer", "level", "rule_title", "rule_id", "rule_file", "rule_modified", "rule_sha256", "mitre_tactics", "mitre_tags", "channel", "event_id", "record_id",
-        "details", "evtx_file", "evtx_sha256", "is_correlation", "analyst_tag", "analyst_note", "hayabusa_version", "rules_commit", "rule_set_hash",
+        "details", "evtx_file", "evtx_sha256", "is_correlation", "analyst_tag", "analyst_note", "hayabusa_version", "rules_commit", "rule_set_hash", "analyst_phase", "on_timeline",
     ])?;
     for a in &alerts {
         let s = |k: &str| a[k].as_str().map(String::from).unwrap_or_else(|| if a[k].is_null() { String::new() } else { a[k].to_string() });
         w.write_record([
             iso_utc(a["ts"].as_i64().unwrap_or(0)), s("host"), s("computer"), s("level"), s("rule_title"), s("rule_id"), s("rule_file"), s("rule_modified"), s("rule_sha256"),
             s("mitre_tactics"), s("mitre_tags"), s("channel"), s("event_id"), s("record_id"), s("details"), s("evtx_file"), s("evtx_sha256"), s("is_correlation"),
-            s("annotation_tag"), s("annotation_note"), hv.clone(), rc.clone(), rh.clone(),
+            s("annotation_tag"), s("annotation_note"), hv.clone(), rc.clone(), rh.clone(), s("analyst_phase"), s("on_timeline"),
         ])?;
     }
     w.flush()?;
@@ -462,7 +510,16 @@ fn ioc_sigma_export(case: &Case, req: &ExportRequest, out: &Path) -> Result<Path
                 text.push_str(&format!("ip,{key},{}\n", r["note"].as_str().unwrap_or("").replace(',', ";")));
             }
         }
-        let hashes = query_json(&c, "SELECT p.hashes FROM annotations n JOIN entities e ON n.target_kind='entity' AND CAST(e.id AS TEXT)=n.target_id JOIN processes p ON p.pkey = e.key WHERE n.tag='suspicious' AND e.kind='process' AND p.hashes IS NOT NULL", &[])?;
+        // a process is tagged in the process tree or in the entity graph; it may stand in the case twice (Sysmon and Security log), and
+        // the hashes are in one of the two records
+        let hashes = query_json(
+            &c,
+            "WITH t AS (SELECT target_id AS pkey FROM annotations WHERE target_kind = 'process' AND tag = 'suspicious'
+                        UNION SELECT e.key FROM annotations n JOIN entities e ON CAST(e.id AS TEXT) = n.target_id WHERE n.target_kind = 'entity' AND n.tag = 'suspicious' AND e.kind = 'process'),
+                  one AS (SELECT DISTINCT COALESCE(p.twin, p.pkey) AS pkey FROM processes p JOIN t ON t.pkey = p.pkey)
+             SELECT DISTINCT p.hashes FROM processes p JOIN one ON one.pkey = p.pkey OR one.pkey = p.twin WHERE p.hashes IS NOT NULL",
+            &[],
+        )?;
         for hrow in hashes {
             for part in hrow["hashes"].as_str().unwrap_or("").split(',') {
                 if let Some((t, v)) = part.split_once('=') {
@@ -515,4 +572,76 @@ pub fn sigma_from_fields(rule: &Value) -> Result<String> {
         "title: {}\nid: {id}\nstatus: experimental\ndescription: Generated from an analyst finding in soc-tool. Review before use.\nauthor: soc-tool analyst export\ndate: {}\nlogsource:\n    product: windows\ndetection:\n    selection:\n{sel}    condition: selection\nfalsepositives:\n    - Unknown\nlevel: {level}\n",
         q(title), chrono::Utc::now().format("%Y-%m-%d")
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_address_of_a_file_survives_every_name() {
+        assert_eq!(file_url(Path::new("C:\\Cases\\Incident #4471 100%.case\\exports\\a.html")), "file:///C:/Cases/Incident%20%234471%20100%25.case/exports/a.html");
+        assert_eq!(file_url(Path::new("D:\\قضية\\a?b.html")), "file:///D:/%D9%82%D8%B6%D9%8A%D8%A9/a%3Fb.html");
+        assert_eq!(file_url(Path::new("\\\\server\\share\\a.html")), "file://server/share/a.html");
+        assert_eq!(file_url(Path::new("\\\\?\\C:\\x\\a.html")), "file:///C:/x/a.html");
+    }
+
+    /// Phase, verdict and note of a detection are in every report. From 2.0 to the third build of 2.2 none of them was: the marks had moved to
+    /// a table of their own, and the exports went on reading the old one.
+    #[test]
+    fn what_the_analyst_said_is_in_every_export() {
+        let dir = std::env::temp_dir().join(format!("soc-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let case = Case::create(&dir, "Incident #4471").unwrap();
+        {
+            let c = case.db.lock();
+            for i in 1..=4 {
+                c.execute("INSERT INTO alerts(id, ts, host, level, level_num, rule_title, rule_id, channel, event_id, record_id, raw_sha256, details, mitre_tags, mitre_tactics) VALUES (?1, ?2, 'WS1', ?3, ?4, ?5, 'r', 'Security', 4688, ?1, '', '{}', '[]', '[]')",
+                    rusqlite::params![i, i * 1_000_000, if i == 4 { "low" } else { "high" }, if i == 4 { 2 } else { 4 }, format!("Rule {i}")]).unwrap();
+            }
+            // a tag of 1.x that was taken over once and changed since: only what counts now is exported
+            c.execute("INSERT INTO annotations(target_kind, target_id, tag, note, created, updated) VALUES ('alert', '1', 'benign', 'OLD-TAG', '', '')", []).unwrap();
+            crate::inv::mark(&c, &json!({"ids": [1], "phase": "Execution", "verdict": "malicious", "note": "CONFIRMED <by> the user"})).unwrap();
+            crate::inv::mark(&c, &json!({"ids": [2], "verdict": "false positive"})).unwrap();
+            crate::inv::mark(&c, &json!({"ids": [4], "note": "below the severity of the report"})).unwrap();
+            // the same process recorded twice, tagged in the tree; the hashes are in the Sysmon record
+            for (pkey, uid, twin, hashes) in [("s1", 1, None, Some("MD5=0123456789ABCDEF0123456789ABCDEF,SHA256=AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12")), ("a1", 2, Some("s1"), None), ("s2", 3, None, Some("MD5=FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"))] {
+                c.execute("INSERT INTO processes(pkey, uid, host, image, cmdline, ts, source, twin, hashes) VALUES (?1, ?2, 'WS1', 'C:\\x.exe', 'x', 1, 's', ?3, ?4)", rusqlite::params![pkey, uid, twin, hashes]).unwrap();
+            }
+            c.execute("INSERT INTO annotations(target_kind, target_id, tag, note, created, updated) VALUES ('process', 'a1', 'suspicious', 'dropper', '', '')", []).unwrap();
+        }
+        let run = |format: &str, min_level: i64| PathBuf::from(export(&case, &ExportRequest { format: format.into(), min_level, ..Default::default() }).unwrap()["path"].as_str().unwrap());
+        // CSV: the columns by name
+        let mut r = csv::Reader::from_path(run("csv", 0)).unwrap();
+        let head = r.headers().unwrap().clone();
+        let col = |rec: &csv::StringRecord, k: &str| rec.get(head.iter().position(|h| h == k).unwrap()).unwrap().to_string();
+        let rows: Vec<csv::StringRecord> = r.records().map(|x| x.unwrap()).collect();
+        assert_eq!(rows.len(), 4);
+        assert_eq!((col(&rows[0], "analyst_tag"), col(&rows[0], "analyst_note"), col(&rows[0], "analyst_phase"), col(&rows[0], "on_timeline")), ("malicious".into(), "CONFIRMED <by> the user".into(), "Execution".into(), "1".into()));
+        assert_eq!((col(&rows[1], "analyst_tag"), col(&rows[1], "on_timeline"), col(&rows[2], "analyst_tag")), ("false positive".into(), "0".into(), String::new()));
+        assert_eq!(col(&rows[3], "analyst_note"), "below the severity of the report");
+        // JSON
+        let j: Value = serde_json::from_slice(&std::fs::read(run("json", 0)).unwrap()).unwrap();
+        assert_eq!((&j["alerts"][0]["analyst_phase"], &j["alerts"][0]["annotation_tag"], &j["alerts"][0]["annotation_note"]), (&json!("Execution"), &json!("malicious"), &json!("CONFIRMED <by> the user")));
+        // HTML: beside the detection, and in the list of annotations, which also has the marked detection that the report leaves out
+        let h = std::fs::read_to_string(run("html", 3)).unwrap();
+        assert_eq!(h.matches("CONFIRMED &lt;by&gt; the user").count(), 2);
+        assert!(h.contains("Execution · malicious") && h.contains("false positive") && h.contains("detection: Rule 4 @ WS1") && h.contains("below the severity of the report") && h.contains("dropper"));
+        assert!(!h.contains("OLD-TAG"));
+        // Word
+        let t = docx_rs::read_docx(&std::fs::read(run("docx", 3)).unwrap()).unwrap().json();
+        assert!(t.contains("Execution · malicious · CONFIRMED") && t.contains("false positive") && t.contains("detection: Rule 4 @ WS1") && t.contains("dropper"), "{t}");
+        // the IOC list has the hashes of the tagged process, once, and of no other
+        let i = std::fs::read_to_string(run("ioc", 0)).unwrap();
+        assert_eq!((i.matches("AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12").count(), i.contains("FFFFFFFF")), (1, false), "{i}");
+        // the list for the page: newest first, one kind, not more than asked for
+        let c = case.db.lock();
+        let list = |filter: &str, n: i64| { let (r, t) = crate::inv::annotations(&c, filter, n).unwrap(); (r.iter().map(|x| x["target_id"].as_str().unwrap().to_string()).collect::<Vec<_>>(), t) };
+        assert_eq!(list("", 100).1, 4);
+        assert_eq!((list("malicious", 100), list("phase", 100), list("suspicious", 100)), ((vec!["1".into()], 1), (vec!["1".into()], 1), (vec!["a1".into()], 1)));
+        assert_eq!((list("note", 2).0.len(), list("note", 2).1), (2, 3));
+        drop(c);
+        drop(case);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

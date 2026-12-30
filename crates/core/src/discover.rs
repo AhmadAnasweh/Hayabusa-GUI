@@ -1445,15 +1445,22 @@ impl DiscoverIndex {
     }
 
     fn cache_key(req: &DiscoverRequest, marks_rev: u64, uses_marks: bool) -> String {
+        // all of the ids count: two selections of the same size can begin with the same detections
+        let ids = req.ids.as_ref().map(|v| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            v.hash(&mut h);
+            h.finish()
+        });
         format!(
-            "{}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{}",
+            "{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}",
             req.lang,
             req.query,
             serde_json::to_string(&req.filters).unwrap_or_default(),
             req.from_ts,
             req.to_ts,
             req.ids.as_ref().map(|v| v.len()),
-            req.ids.as_ref().map(|v| v.iter().take(64).map(|x| x.to_string()).collect::<Vec<_>>().join(",")).unwrap_or_default(),
+            ids,
             req.sort_field,
             req.sort_dir,
             if uses_marks { marks_rev } else { 0 }
@@ -1500,23 +1507,25 @@ impl DiscoverIndex {
         Ok(out)
     }
 
+    /// Every match in the requested order, and the column that says which detection each of them is.
+    fn in_order(&self, req: &DiscoverRequest, marks: &Marks, marks_rev: u64) -> Result<(Sorted, Vec<tantivy::columnar::Column<u64>>)> {
+        let (q, _) = self.request_query(req, marks).map_err(|e| anyhow!("{}", e.message))?;
+        let sorted = self.sorted(&*q, &Self::cache_key(req, marks_rev, Self::uses_marks(req)), &req.sort_field, is_desc(req))?;
+        let cols = self.reader.searcher().segment_readers().iter().map(|s| s.fast_fields().u64("_id")).collect::<std::result::Result<_, _>>()?;
+        Ok((sorted, cols))
+    }
+
     /// Ids of every match, in the requested order (bulk marking, timeline list).
     pub fn ids(&self, req: &DiscoverRequest, marks: &Marks, marks_rev: u64, cap: usize) -> Result<Vec<u64>> {
-        let (q, _) = self.request_query(req, marks).map_err(|e| anyhow!("{}", e.message))?;
-        let desc = is_desc(req);
-        let sorted = self.sorted(&*q, &Self::cache_key(req, marks_rev, Self::uses_marks(req)), &req.sort_field, desc)?;
-        let searcher = self.reader.searcher();
-        let mut out = Vec::new();
-        for (ord, seg) in searcher.segment_readers().iter().enumerate() {
-            let _ = (ord, seg);
-        }
-        let cols: Vec<_> = searcher.segment_readers().iter().map(|s| s.fast_fields().u64("_id")).collect::<std::result::Result<_, _>>()?;
-        for a in sorted.addrs.iter().take(cap) {
-            if let Some(v) = cols[a.segment_ord as usize].first(a.doc_id) {
-                out.push(v);
-            }
-        }
-        Ok(out)
+        let (sorted, cols) = self.in_order(req, marks, marks_rev)?;
+        Ok(sorted.addrs.iter().take(cap).filter_map(|a| cols[a.segment_ord as usize].first(a.doc_id)).collect())
+    }
+
+    /// Where a detection stands among the matches (0 is the first row), None when it is not one of them. A list goes on from
+    /// there when the detection was opened somewhere else, on the chart for example.
+    pub fn place(&self, req: &DiscoverRequest, marks: &Marks, marks_rev: u64, id: u64) -> Result<Option<usize>> {
+        let (sorted, cols) = self.in_order(req, marks, marks_rev)?;
+        Ok(sorted.addrs.iter().position(|a| cols[a.segment_ord as usize].first(a.doc_id) == Some(id)))
     }
 
     /// Counts per time bucket, stacked by level, with a "nice" interval (Kibana's auto interval).
@@ -2100,7 +2109,7 @@ pub fn ensure(case: &crate::case::Case, publish: Option<crate::events::Publish>)
     }
     // up to date on disk?
     let current = {
-        let db = case.db.lock();
+        let db = case.own.lock(); // not behind a page that is still calculating
         DiscoverIndex::open_current(&case.dir, &db)
     };
     match current {
@@ -2212,6 +2221,18 @@ mod tests {
         v.sort();
         v
     }
+    #[test]
+    fn two_selections_that_begin_alike_are_two_answers() {
+        let (_d, ix) = mk_case();
+        let of = |last: u64| {
+            let mut ids: Vec<u64> = (1000..1064).collect();
+            ids.push(last);
+            let r = ix.search(&DiscoverRequest { ids: Some(ids), ..Default::default() }, &Marks::new(), 0).unwrap();
+            r["rows"].as_array().unwrap().iter().map(|x| x["id"].as_u64().unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!((of(1), of(2), of(1)), (vec![1], vec![2], vec![1]));
+    }
+
     fn ql(ix: &DiscoverIndex, s: &str) -> Vec<u64> {
         let mut v = ix.ids(&DiscoverRequest { query: s.into(), lang: "lucene".into(), sort_field: "_id".into(), ..Default::default() }, &Marks::new(), 0, 100).unwrap();
         v.sort();
@@ -2297,6 +2318,15 @@ mod tests {
         assert_eq!(by_title, vec![1, 2, 3, 4]);
         let by_level = ix.ids(&DiscoverRequest { sort_field: "Level".into(), ..Default::default() }, &marks, 1, 10).unwrap();
         assert_eq!(by_level[0], 3);
+        // the place of each one is its row in the same order; what the search does not find has none
+        for (order, dir) in [("RuleTitle", "asc"), ("Level", "desc"), ("", "asc"), ("", "desc")] {
+            let r = DiscoverRequest { sort_field: order.into(), sort_dir: dir.into(), ..Default::default() };
+            for (row, id) in ix.ids(&r, &marks, 1, 10).unwrap().into_iter().enumerate() {
+                assert_eq!(ix.place(&r, &marks, 1, id).unwrap(), Some(row), "{order} {dir}: {id}");
+            }
+        }
+        let crit = DiscoverRequest { query: "Level:crit".into(), ..Default::default() };
+        assert_eq!((ix.place(&crit, &marks, 1, 3).unwrap(), ix.place(&crit, &marks, 1, 1).unwrap(), ix.place(&crit, &marks, 1, 999).unwrap()), (Some(0), None, None));
         let fields = ix.fields();
         assert!(fields.as_array().unwrap().iter().any(|f| f["name"] == "ProcessId" && f["type"] == "number"));
         let v = ix.validate("EventID=4624", "kql", &marks, 0);

@@ -526,7 +526,7 @@ fn import_inner(case: &Arc<Case>, files: &[PathBuf], p: &ProgressHandle) -> Resu
         let copy = hb.join(&name);
         std::fs::write(&copy, &bytes)?;
         rep.copy = copy.to_string_lossy().into_owned();
-        let tx = conn.unchecked_transaction()?;
+        let tx = crate::store::begin(&conn)?;
         tx.execute(
             "INSERT INTO hayabusa_runs(started, finished, args, exit_code, output_path, output_sha256, rows, stderr_tail, rule_parse_errors, rules_loaded) VALUES (?1,?1,?2,0,?3,?4,?5,'',0,NULL)",
             params![util::now_iso(), format!("imported Hayabusa {} results from {}", rep.format, path.display()), rep.copy, rep.sha256, recs.len() as i64],

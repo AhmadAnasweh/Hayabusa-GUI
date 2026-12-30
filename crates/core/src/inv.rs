@@ -7,7 +7,7 @@
 //! ("Add to timeline"). Clearing the phase takes a detection off the timeline only when the phase put it there.
 
 use crate::discover::{Mark, Marks};
-use crate::store::query_json;
+use crate::store::{begin, query_json};
 use anyhow::{anyhow, bail, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS inv_marks (
 );
 CREATE TABLE IF NOT EXISTS inv_manual (
   id INTEGER PRIMARY KEY, ts INTEGER, title TEXT NOT NULL, host TEXT, phase TEXT, note TEXT,
-  pin REAL, tie REAL, grp TEXT, created TEXT NOT NULL, updated TEXT NOT NULL
+  pin REAL, tie REAL, grp TEXT, created TEXT NOT NULL, updated TEXT NOT NULL, fields TEXT
 );
 CREATE TABLE IF NOT EXISTS inv_boxes (phase TEXT PRIMARY KEY, note TEXT NOT NULL, updated TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS inv_log (id INTEGER PRIMARY KEY, at TEXT NOT NULL, op TEXT NOT NULL, detail TEXT);
@@ -31,14 +31,86 @@ CREATE TABLE IF NOT EXISTS inv_log (id INTEGER PRIMARY KEY, at TEXT NOT NULL, op
 /// The box of the entries without a phase (its note is stored under this name).
 pub const NO_PHASE: &str = "(no phase)";
 
+/// The most detections one action takes ("Select all", then a mark): more than any case seen so far holds.
+pub const MAX_IDS: usize = 1_000_000;
+
 pub const VERDICTS: &[&str] = &["malicious", "suspicious", "benign", "false positive"];
+
+/// What a custom event can say besides its time, title, host, phase and note: `level` (1-5), `user`, `command`, `ip` and
+/// `source` (where the analyst knows it from). Kept as a JSON object; unknown keys and empty values are dropped.
+const MANUAL_FIELDS: &[&str] = &["level", "user", "command", "ip", "source"];
+fn manual_fields(v: &Value) -> Option<String> {
+    let parsed;
+    let o = match v {
+        Value::Object(o) => o,
+        Value::String(s) => {
+            parsed = serde_json::from_str::<Value>(s).ok()?;
+            parsed.as_object()?
+        }
+        _ => return None,
+    };
+    let kept: serde_json::Map<String, Value> = MANUAL_FIELDS
+        .iter()
+        .filter_map(|k| {
+            let v = o.get(*k)?;
+            let keep = match v {
+                Value::String(s) => !s.trim().is_empty() && s.len() <= 20_000,
+                Value::Number(n) => *k == "level" && n.as_i64().is_some_and(|n| (1..=5).contains(&n)),
+                _ => false,
+            };
+            keep.then(|| (k.to_string(), v.clone()))
+        })
+        .collect();
+    (!kept.is_empty()).then(|| Value::Object(kept).to_string())
+}
+/// `fields` of query results as an object instead of its JSON text.
+fn open_fields(mut rows: Vec<Value>) -> Vec<Value> {
+    for r in &mut rows {
+        let v = r["fields"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
+        r["fields"] = v;
+    }
+    rows
+}
+
+/// Everything the analyst said about the case: the phase, verdict and note of detections (`inv_marks`) and the tags and notes of events,
+/// entities, links and processes (`annotations`). Up to 2.1 detections were tagged in `annotations`, too; those rows were taken over once
+/// (see `init`) and count no longer.
+const ANNOTATED: &str = "SELECT n.id AS id, n.target_kind AS target_kind, n.target_id AS target_id, n.tag AS tag, n.note AS note, n.created AS created, n.updated AS updated,
+        CASE n.target_kind
+            WHEN 'entity' THEN (SELECT kind || ': ' || label FROM entities WHERE id = CAST(n.target_id AS INTEGER))
+            WHEN 'link' THEN COALESCE((SELECT label FROM links WHERE id = CAST(n.target_id AS INTEGER)), 'a connection that the last analysis no longer found')
+            WHEN 'process' THEN (SELECT image || ' @ ' || host FROM processes WHERE pkey = n.target_id)
+            ELSE n.target_id END AS target_label,
+        NULL AS phase, NULL AS verdict, 0 AS on_timeline, NULL AS ts, NULL AS level_num, NULL AS rule_title, NULL AS host, NULL AS mitre_tactics
+     FROM annotations n WHERE n.target_kind <> 'alert'
+     UNION ALL
+     SELECT NULL, 'alert', CAST(m.alert_id AS TEXT), m.verdict, m.note, m.updated, m.updated, a.rule_title || ' @ ' || COALESCE(a.host, ''),
+        m.phase, m.verdict, m.on_timeline, a.ts, a.level_num, a.rule_title, a.host, a.mitre_tactics
+     FROM inv_marks m JOIN alerts a ON a.id = m.alert_id WHERE m.phase IS NOT NULL OR m.verdict IS NOT NULL OR m.note IS NOT NULL";
+
+/// The annotations with names that a reader understands, the one changed last first. `filter`: "" = all, "phase", "note", or a tag / verdict.
+/// At most `limit` of them ("Select all" can mark hundreds of thousands), and how many there are.
+pub fn annotations(c: &Connection, filter: &str, limit: i64) -> Result<(Vec<Value>, i64)> {
+    let only = match filter {
+        "" => "1",
+        "phase" => "phase IS NOT NULL",
+        "note" => "note IS NOT NULL AND TRIM(note) <> ''",
+        _ => "tag = ?1",
+    };
+    let cond = format!("FROM ({ANNOTATED}) WHERE {only} AND ?1 = ?1");
+    let total = c.query_row(&format!("SELECT COUNT(*) {cond}"), [filter], |r| r.get(0))?;
+    Ok((query_json(c, &format!("SELECT * {cond} ORDER BY updated DESC, ts, id DESC LIMIT ?2"), &[&filter, &limit])?, total))
+}
 
 pub fn init(c: &Connection) -> Result<()> {
     c.execute_batch(SCHEMA)?;
+    if !crate::store::has_column(c, "inv_manual", "fields")? {
+        c.execute_batch("ALTER TABLE inv_manual ADD COLUMN fields TEXT;")?;
+    }
     // tags of detections from earlier versions (suspicious / benign / needs review) become verdicts and notes, once
     let done: Option<String> = c.query_row("SELECT value FROM meta WHERE key='inv_migrated'", [], |r| r.get(0)).optional()?;
     if done.is_none() {
-        let tx = c.unchecked_transaction()?;
+        let tx = begin(c)?;
         let rows: Vec<(String, Option<String>, Option<String>)> = {
             let mut st = tx.prepare("SELECT target_id, tag, note FROM annotations WHERE target_kind='alert'")?;
             let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
@@ -116,7 +188,7 @@ fn norm_phase(v: &Value) -> Option<Option<String>> {
 ///   timeline ("add" | "remove"), label, pin (number or null), tie (number or null), grp (string or null).
 /// Returns the new revision and every changed detection's state before the change (for undo).
 pub fn mark(c: &Connection, p: &Value) -> Result<Value> {
-    let tx = c.unchecked_transaction()?;
+    let tx = begin(c)?;
     let (before, changed) = mark_in(&tx, p)?;
     let r = bump(&tx)?;
     tx.commit()?;
@@ -129,8 +201,8 @@ fn mark_in(tx: &Connection, p: &Value) -> Result<(Vec<Value>, usize)> {
     if ids.is_empty() {
         bail!("no detections given");
     }
-    if ids.len() > 200_000 {
-        bail!("too many detections at once (at most 200,000)");
+    if ids.len() > MAX_IDS {
+        bail!("too many detections at once (at most 1,000,000)");
     }
     let phase = p.get("phase").map(|v| norm_phase(v).ok_or_else(|| anyhow!("phase must be text or null"))).transpose()?;
     let verdict = match p.get("verdict") {
@@ -154,7 +226,7 @@ fn mark_in(tx: &Connection, p: &Value) -> Result<(Vec<Value>, usize)> {
     };
     let timeline = p.get("timeline").and_then(Value::as_str);
     let now = crate::util::now_iso();
-    let mut before = Vec::with_capacity(ids.len().min(10_000));
+    let mut before = Vec::with_capacity(ids.len());
     {
         let exists: std::collections::HashSet<i64> = {
             // only detections of this case
@@ -172,9 +244,7 @@ fn mark_in(tx: &Connection, p: &Value) -> Result<(Vec<Value>, usize)> {
                 continue;
             }
             let prev = mark_row(tx, *id)?;
-            if before.len() < 10_000 {
-                before.push(json!({"alert_id": id, "state": prev}));
-            }
+            before.push(json!({"alert_id": id, "state": prev}));
             let (mut ph, mut ve, mut no, mut ot, mut label, mut pin, mut tie, mut grp): (Option<String>, Option<String>, Option<String>, i64, Option<String>, Option<f64>, Option<f64>, Option<String>) = match &prev {
                 Some(r) => (
                     r["phase"].as_str().map(String::from),
@@ -258,7 +328,7 @@ pub fn batch(c: &Connection, p: &Value) -> Result<Value> {
     if calls.is_empty() {
         bail!("no changes given");
     }
-    let tx = c.unchecked_transaction()?;
+    let tx = begin(c)?;
     let (mut before, mut manual_before) = (Vec::new(), Vec::new());
     // an entry changed twice in one batch goes back to its state before the first change
     let (mut seen, mut seen_manual) = (std::collections::HashSet::new(), std::collections::HashSet::new());
@@ -299,10 +369,10 @@ pub fn batch(c: &Connection, p: &Value) -> Result<Value> {
 pub fn reset(c: &Connection, p: &Value) -> Result<Value> {
     let clear = p.get("clear_marks").and_then(Value::as_bool).unwrap_or(false);
     let now = crate::util::now_iso();
-    let tx = c.unchecked_transaction()?;
+    let tx = begin(c)?;
     let state = |v: Value, key: &str| json!({key: v[key].clone(), "state": v});
     let before: Vec<Value> = query_json(&tx, "SELECT alert_id, phase, verdict, note, on_timeline, label, pin, tie, grp FROM inv_marks WHERE on_timeline > 0", &[])?.into_iter().map(|v| state(v, "alert_id")).collect();
-    let manual_before: Vec<Value> = query_json(&tx, "SELECT id, ts, title, host, phase, note, pin, tie, grp, created FROM inv_manual ORDER BY id", &[])?.into_iter().map(|v| state(v, "id")).collect();
+    let manual_before: Vec<Value> = open_fields(query_json(&tx, "SELECT id, ts, title, host, phase, note, pin, tie, grp, created, fields FROM inv_manual ORDER BY id", &[])?).into_iter().map(|v| state(v, "id")).collect();
     let boxes_before = query_json(&tx, "SELECT phase, note FROM inv_boxes ORDER BY phase", &[])?;
     if clear {
         tx.execute("DELETE FROM inv_marks WHERE on_timeline > 0", [])?;
@@ -330,7 +400,7 @@ fn box_note_in(tx: &Connection, phase: &str, note: Option<&str>) -> Result<Value
 /// The note of a phase box on the timeline (empty or null removes it).
 pub fn box_note(c: &Connection, p: &Value) -> Result<Value> {
     let phase = p.get("phase").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| anyhow!("missing phase"))?;
-    let tx = c.unchecked_transaction()?;
+    let tx = begin(c)?;
     let before = box_note_in(&tx, phase, p.get("note").and_then(Value::as_str))?;
     log(&tx, "box_note", &json!({"phase": phase}))?;
     let r = bump(&tx)?;
@@ -359,7 +429,7 @@ pub fn restore(c: &Connection, p: &Value) -> Result<Value> {
     let manual = p.get("manual").and_then(Value::as_array).cloned().unwrap_or_default();
     let box_notes = p.get("boxes").and_then(Value::as_array).cloned().unwrap_or_default();
     let now = crate::util::now_iso();
-    let tx = c.unchecked_transaction()?;
+    let tx = begin(c)?;
     let mut before = Vec::new();
     for it in &items {
         let Some(id) = it["alert_id"].as_i64() else { continue };
@@ -386,8 +456,8 @@ pub fn restore(c: &Connection, p: &Value) -> Result<Value> {
             }
             s => {
                 tx.execute(
-                    "INSERT OR REPLACE INTO inv_manual(id, ts, title, host, phase, note, pin, tie, grp, created, updated) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,COALESCE(?10, ?11),?11)",
-                    params![id, s["ts"].as_i64(), s["title"].as_str().unwrap_or(""), s["host"].as_str(), s["phase"].as_str(), s["note"].as_str(), s["pin"].as_f64(), s["tie"].as_f64(), s["grp"].as_str(), s["created"].as_str(), now],
+                    "INSERT OR REPLACE INTO inv_manual(id, ts, title, host, phase, note, pin, tie, grp, created, updated, fields) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,COALESCE(?10, ?11),?11,?12)",
+                    params![id, s["ts"].as_i64(), s["title"].as_str().unwrap_or(""), s["host"].as_str(), s["phase"].as_str(), s["note"].as_str(), s["pin"].as_f64(), s["tie"].as_f64(), s["grp"].as_str(), s["created"].as_str(), now, manual_fields(&s["fields"])],
                 )?;
             }
         }
@@ -404,12 +474,12 @@ pub fn restore(c: &Connection, p: &Value) -> Result<Value> {
 }
 
 fn manual_row(c: &Connection, id: i64) -> Result<Option<Value>> {
-    Ok(query_json(c, "SELECT id, ts, title, host, phase, note, pin, tie, grp, created FROM inv_manual WHERE id = ?1", &[&id])?.into_iter().next())
+    Ok(open_fields(query_json(c, "SELECT id, ts, title, host, phase, note, pin, tie, grp, created, fields FROM inv_manual WHERE id = ?1", &[&id])?).into_iter().next())
 }
 
 /// Add or change a free-text timeline entry (`id` absent = new). `ts` may be null (an undated note).
 pub fn manual_set(c: &Connection, p: &Value) -> Result<Value> {
-    let tx = c.unchecked_transaction()?;
+    let tx = begin(c)?;
     let (id, before) = manual_set_in(&tx, p)?;
     let r = bump(&tx)?;
     tx.commit()?;
@@ -422,7 +492,7 @@ fn manual_set_in(tx: &Connection, p: &Value) -> Result<(i64, Option<Value>)> {
         Some(id) => {
             let prev = manual_row(tx, id)?.ok_or_else(|| anyhow!("timeline entry {id} not found"))?;
             let mut s = prev.clone();
-            for k in ["ts", "title", "host", "phase", "note", "pin", "tie", "grp"] {
+            for k in ["ts", "title", "host", "phase", "note", "pin", "tie", "grp", "fields"] {
                 if let Some(v) = p.get(k) {
                     s[k] = v.clone();
                 }
@@ -431,8 +501,8 @@ fn manual_set_in(tx: &Connection, p: &Value) -> Result<(i64, Option<Value>)> {
                 bail!("a timeline entry needs a title");
             }
             tx.execute(
-                "UPDATE inv_manual SET ts=?2, title=?3, host=?4, phase=?5, note=?6, pin=?7, tie=?8, grp=?9, updated=?10 WHERE id=?1",
-                params![id, s["ts"].as_i64(), s["title"].as_str(), s["host"].as_str(), s["phase"].as_str().filter(|x| !x.is_empty()), s["note"].as_str(), s["pin"].as_f64(), s["tie"].as_f64(), s["grp"].as_str(), now],
+                "UPDATE inv_manual SET ts=?2, title=?3, host=?4, phase=?5, note=?6, pin=?7, tie=?8, grp=?9, updated=?10, fields=?11 WHERE id=?1",
+                params![id, s["ts"].as_i64(), s["title"].as_str(), s["host"].as_str(), s["phase"].as_str().filter(|x| !x.is_empty()), s["note"].as_str(), s["pin"].as_f64(), s["tie"].as_f64(), s["grp"].as_str(), now, manual_fields(&s["fields"])],
             )?;
             (id, Some(prev))
         }
@@ -442,8 +512,8 @@ fn manual_set_in(tx: &Connection, p: &Value) -> Result<(i64, Option<Value>)> {
                 bail!("a timeline entry needs a title");
             }
             tx.execute(
-                "INSERT INTO inv_manual(ts, title, host, phase, note, pin, tie, grp, created, updated) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)",
-                params![p.get("ts").and_then(Value::as_i64), title, p.get("host").and_then(Value::as_str), p.get("phase").and_then(Value::as_str).filter(|x| !x.is_empty()), p.get("note").and_then(Value::as_str), p.get("pin").and_then(Value::as_f64), p.get("tie").and_then(Value::as_f64), p.get("grp").and_then(Value::as_str), now],
+                "INSERT INTO inv_manual(ts, title, host, phase, note, pin, tie, grp, created, updated, fields) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10)",
+                params![p.get("ts").and_then(Value::as_i64), title, p.get("host").and_then(Value::as_str), p.get("phase").and_then(Value::as_str).filter(|x| !x.is_empty()), p.get("note").and_then(Value::as_str), p.get("pin").and_then(Value::as_f64), p.get("tie").and_then(Value::as_f64), p.get("grp").and_then(Value::as_str), now, p.get("fields").and_then(manual_fields)],
             )?;
             (tx.last_insert_rowid(), None)
         }
@@ -453,7 +523,7 @@ fn manual_set_in(tx: &Connection, p: &Value) -> Result<(i64, Option<Value>)> {
 }
 
 pub fn manual_delete(c: &Connection, id: i64) -> Result<Value> {
-    let tx = c.unchecked_transaction()?;
+    let tx = begin(c)?;
     let prev = manual_delete_in(&tx, id)?;
     let r = bump(&tx)?;
     tx.commit()?;
@@ -470,7 +540,7 @@ fn manual_delete_in(tx: &Connection, id: i64) -> Result<Option<Value>> {
 /// Every mark (with timeline properties), for the frontend's store.
 pub fn list(c: &Connection) -> Result<Value> {
     let marks = query_json(c, "SELECT alert_id, phase, verdict, note, on_timeline, label, pin, tie, grp, updated FROM inv_marks", &[])?;
-    let manual = query_json(c, "SELECT id, ts, title, host, phase, note, pin, tie, grp, created, updated FROM inv_manual ORDER BY id", &[])?;
+    let manual = open_fields(query_json(c, "SELECT id, ts, title, host, phase, note, pin, tie, grp, created, updated, fields FROM inv_manual ORDER BY id", &[])?);
     Ok(json!({"rev": rev(c)?, "marks": marks, "manual": manual, "boxes": boxes(c)?}))
 }
 
@@ -489,7 +559,7 @@ pub fn timeline(c: &Connection) -> Result<Value> {
     for a in &mut alerts {
         a["threat"] = json!(threat_name(a["details"].as_str(), a["threat"].as_str()));
     }
-    let manual = query_json(c, "SELECT id, ts, title, host, phase, note, pin, tie, grp FROM inv_manual ORDER BY id", &[])?;
+    let manual = open_fields(query_json(c, "SELECT id, ts, title, host, phase, note, pin, tie, grp, created, fields FROM inv_manual ORDER BY id", &[])?);
     Ok(json!({"rev": rev(c)?, "alerts": alerts, "manual": manual, "boxes": boxes(c)?}))
 }
 
@@ -502,7 +572,11 @@ pub fn export(c: &Connection, case_name: &str) -> Result<Value> {
          FROM inv_marks m JOIN alerts a ON a.id = m.alert_id ORDER BY a.ts",
         &[],
     )?;
-    let manual = query_json(c, "SELECT ts, title, host, phase, note, pin, tie, grp FROM inv_manual ORDER BY id", &[])?;
+    let mut manual = open_fields(query_json(c, "SELECT ts, title, host, phase, note, pin, tie, grp, created, fields FROM inv_manual ORDER BY id", &[])?);
+    for m in &mut manual {
+        // for a reader of the file: this is not from the logs
+        m["origin"] = json!("custom event, added manually by the analyst");
+    }
     Ok(json!({"format": "hayabusa-gui-investigation/1", "case": case_name, "exported": crate::util::now_iso(), "tool_version": crate::TOOL_VERSION, "marks": marks, "manual": manual, "boxes": boxes(c)?}))
 }
 
@@ -513,7 +587,7 @@ pub fn import(c: &Connection, v: &Value) -> Result<Value> {
         bail!("not a Hayabusa GUI investigation file (format hayabusa-gui-investigation/1)");
     }
     let now = crate::util::now_iso();
-    let tx = c.unchecked_transaction()?;
+    let tx = begin(c)?;
     let (mut matched, mut unmatched) = (0u64, 0u64);
     for m in v["marks"].as_array().cloned().unwrap_or_default() {
         let file = m["evtx_file"].as_str().unwrap_or("");
@@ -543,8 +617,8 @@ pub fn import(c: &Connection, v: &Value) -> Result<Value> {
             continue;
         }
         tx.execute(
-            "INSERT INTO inv_manual(ts, title, host, phase, note, pin, tie, grp, created, updated) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)",
-            params![m["ts"].as_i64(), title, m["host"].as_str(), m["phase"].as_str(), m["note"].as_str(), m["pin"].as_f64(), m["tie"].as_f64(), m["grp"].as_str(), now],
+            "INSERT INTO inv_manual(ts, title, host, phase, note, pin, tie, grp, created, updated, fields) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,COALESCE(?10, ?9),?9,?11)",
+            params![m["ts"].as_i64(), title, m["host"].as_str(), m["phase"].as_str(), m["note"].as_str(), m["pin"].as_f64(), m["tie"].as_f64(), m["grp"].as_str(), now, m["created"].as_str(), manual_fields(&m["fields"])],
         )?;
         added += 1;
     }
@@ -575,6 +649,31 @@ mod tests {
         c.execute("INSERT INTO annotations VALUES ('alert', '4', 'suspicious', 'old note'), ('alert', '5', 'needs review', '')", []).unwrap();
         init(&c).unwrap();
         c
+    }
+
+    #[test]
+    fn custom_events_keep_their_details_through_edit_undo_export_and_import() {
+        let c = db();
+        let r = manual_set(&c, &json!({"ts": 5000, "title": "Phishing mail opened", "host": "WS1", "phase": "Initial Access", "fields": {"level": 4, "user": "jdoe", "command": "winword.exe invoice.docm", "source": "Mail gateway", "ip": " ", "other": "x"}})).unwrap();
+        let id = r["id"].as_i64().unwrap();
+        let t = timeline(&c).unwrap();
+        let m = &t["manual"][0];
+        assert_eq!(m["fields"], json!({"level": 4, "user": "jdoe", "command": "winword.exe invoice.docm", "source": "Mail gateway"}), "empty and unknown fields are dropped");
+        assert!(m["created"].as_str().is_some());
+        // changing the title alone keeps the fields; undo brings the old state back, fields included
+        let e = manual_set(&c, &json!({"id": id, "title": "Mail opened"})).unwrap();
+        assert_eq!(timeline(&c).unwrap()["manual"][0]["fields"]["user"], "jdoe");
+        manual_set(&c, &json!({"id": id, "fields": {"user": "other"}})).unwrap();
+        assert_eq!(timeline(&c).unwrap()["manual"][0]["fields"], json!({"user": "other"}));
+        restore(&c, &json!({"manual": [{"id": id, "state": e["before"]}]})).unwrap();
+        assert_eq!(timeline(&c).unwrap()["manual"][0]["fields"]["command"], "winword.exe invoice.docm");
+        // the investigation file says what it is, and another case gets the event back whole
+        let x = export(&c, "case").unwrap();
+        assert!(x["manual"][0]["origin"].as_str().unwrap().contains("added manually"));
+        let c2 = db();
+        import(&c2, &x).unwrap();
+        let m2 = &timeline(&c2).unwrap()["manual"][0];
+        assert_eq!((&m2["title"], &m2["fields"]["source"], &m2["created"]), (&x["manual"][0]["title"], &json!("Mail gateway"), &x["manual"][0]["created"]));
     }
 
     #[test]

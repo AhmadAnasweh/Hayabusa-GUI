@@ -163,13 +163,14 @@ fn testnet_allowed() -> bool {
 /// when the connections are built, so they are not here.
 pub fn collect(c: &Connection) -> Result<Vec<Value>> {
     let mut m: BTreeMap<String, Value> = BTreeMap::new();
-    let mut st = c.prepare(
+    let mut st = c.prepare(&format!(
         "SELECT ip, SUM(n_in), SUM(n_out), SUM(ok_in), COUNT(DISTINCT host), MIN(ts), MAX(ts), GROUP_CONCAT(DISTINCT host) FROM (
-           SELECT src AS ip, dst AS host, 1 AS n_in, 0 AS n_out, CASE WHEN outcome='ok' THEN 1 ELSE 0 END AS ok_in, ts FROM conns WHERE src_kind='ip' AND dst_kind='host'
+           SELECT src AS ip, dst AS host, 1 AS n_in, 0 AS n_out, (outcome='ok' AND {}) AS ok_in, ts FROM conns WHERE src_kind='ip' AND dst_kind='host'
            UNION ALL
            SELECT dst, src, 0, 1, 0, ts FROM conns WHERE dst_kind='ip' AND src_kind='host'
          ) GROUP BY ip",
-    )?;
+        crate::net::LOGON
+    ))?;
     let rows = st.query_map([], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, i64>(5)?, r.get::<_, i64>(6)?, r.get::<_, Option<String>>(7)?))
     })?;
@@ -251,7 +252,7 @@ fn verdict(row: &HashMap<String, Value>, risky: &HashSet<String>) -> (String, St
 /// Recompute every verdict (after a lookup or when the high-risk list changes; no request is sent).
 pub fn recompute(c: &Connection, risky: &HashSet<String>) -> Result<usize> {
     let rows = query_json(c, "SELECT * FROM ti_ip", &[])?;
-    let tx = c.unchecked_transaction()?;
+    let tx = crate::store::begin(c)?;
     let mut n = 0;
     {
         let mut up = tx.prepare("UPDATE ti_ip SET verdict = ?2, reason = ?3, risky_country = ?4 WHERE ip = ?1")?;
@@ -618,7 +619,6 @@ struct Hit {
 pub fn first_seen(c: &Connection, days: i64, risky: &HashSet<String>) -> Result<Value> {
     let days = days.max(1);
     let win = days * DAY;
-    c.execute("DELETE FROM anomalies WHERE rule_id IN ('BA-015','BA-016')", [])?;
     // lookup results per address
     let mut ti: HashMap<String, (String, String)> = HashMap::new(); // ip -> (country, verdict)
     for r in c.prepare("SELECT ip, COALESCE(country,''), COALESCE(verdict,'unknown') FROM ti_ip")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
@@ -754,7 +754,9 @@ pub fn first_seen(c: &Connection, days: i64, risky: &HashSet<String>) -> Result<
             case_cc.insert(cc.clone(), x.ts);
         }
     }
-    let tx = c.unchecked_transaction()?;
+    // old findings out and new ones in as one step: two runs at the same time must not leave both
+    let tx = crate::store::begin(c)?;
+    tx.execute("DELETE FROM anomalies WHERE rule_id IN ('BA-015','BA-016')", [])?;
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     {
         let mut ins = tx.prepare("INSERT INTO anomalies(rule_id, rule_title, category, level_num, host, ts, first_ts, last_ts, entity, observed, baseline, score, description, details, uids) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,0,0,0,?10,?11,?12)")?;

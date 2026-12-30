@@ -120,6 +120,24 @@ fn oi(v: &Value, k: &str) -> Option<i64> {
 }
 
 pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Value> {
+    // What the analyst does names the case it was made in. Another window may have opened another case since, and alert 17 is
+    // another alert there: such a change is refused, never written into the wrong case.
+    if let Some(made_in) = params.get("_case").and_then(Value::as_str) {
+        if st.case.read().as_ref().is_none_or(|c| c.dir.to_string_lossy() != made_in) {
+            let name = std::path::Path::new(made_in).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            bail!("{name} is no longer the open case, so this was not saved. Open it again and repeat the change.");
+        }
+    }
+    answer(st, method, params).map_err(|e| match e.downcast_ref::<rusqlite::Error>() {
+        // somebody else had the write lock for longer than anyone waits (one long step of an analysis on a large case)
+        Some(rusqlite::Error::SqliteFailure(f, _)) if matches!(f.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+            anyhow!("The case is being written to by the running analysis, so this was not done. Try again in a moment.")
+        }
+        _ => e,
+    })
+}
+
+fn answer(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Value> {
     if let Some(r) = dispatch_web(st, method, params) {
         return r;
     }
@@ -133,7 +151,7 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
             Ok(json!({
                 "tool": crate::TOOL_NAME, "tool_version": crate::TOOL_VERSION, "mode": st.mode,
                 "hayabusa": st.dist.read().clone(), "hayabusa_error": st.dist_error.read().clone(),
-                "case": case.as_ref().map(|c| json!({"dir": c.dir.to_string_lossy(), "manifest": c.manifest.read().clone()})),
+                "case": case.as_ref().map(|c| json!({"dir": c.dir.to_string_lossy(), "manifest": c.manifest.read().clone(), "health": c.health.read().clone()})),
                 "progress": st.progress.lock().clone(), "elevated": crate::live::is_elevated(),
                 "recent": st.recent(),
                 "intel": intel,
@@ -162,6 +180,13 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
             // the detections index is checked (and built in the background if needed) right away
             crate::discover::ensure(&c, Some(publisher(st)));
             st.bus.publish(json!({"type": "case", "dir": dir.to_string_lossy()}));
+            // a case from an older version: its baseline findings follow in the background
+            let publish = publisher(st);
+            c.after_warm_up(move |c| match crate::anomaly::refresh(c) {
+                Ok(true) => publish(json!({"type": "changed"})),
+                Ok(false) => {}
+                Err(e) => log::warn!("baseline rules: {e:#}"),
+            });
             Ok(json!({"dir": dir.to_string_lossy()}))
         }
         "case.close" => {
@@ -173,9 +198,9 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
         "case.overview" => {
             let c = st.case()?;
             let db = c.db.lock();
-            let files = query_json(&db, "SELECT id, path, sha256, size, host, host_source, channel, records, parse_errors, first_ts, last_ts FROM files ORDER BY host, path", &[])?;
+            let files = query_json(&db, "SELECT id, path, sha256, size, host, host_source, channel, records, parse_errors, first_ts, last_ts, state, error FROM files ORDER BY host, path", &[])?;
             let hosts = query_json(&db, "SELECT host, COUNT(*) AS files, SUM(records) AS records, MIN(first_ts) AS first_ts, MAX(last_ts) AS last_ts, GROUP_CONCAT(DISTINCT host_source) AS host_source FROM files GROUP BY host ORDER BY host", &[])?;
-            let runs = query_json(&db, "SELECT id, started, finished, args, exit_code, output_path, output_sha256, rows, stderr_tail, COALESCE(rule_parse_errors, 0) AS rule_parse_errors, rules_loaded FROM hayabusa_runs ORDER BY id", &[])?;
+            let runs = query_json(&db, "SELECT id, started, finished, args, exit_code, output_path, output_sha256, rows, stderr_tail, COALESCE(rule_parse_errors, 0) AS rule_parse_errors, rules_loaded, COALESCE(duplicates, 0) AS duplicates FROM hayabusa_runs ORDER BY id", &[])?;
             let counts = query_json(&db, "SELECT (SELECT COUNT(*) FROM alerts) AS alerts, (SELECT COALESCE(SUM(records),0) FROM files) AS events, (SELECT COUNT(*) FROM links) AS links, (SELECT COUNT(*) FROM entities) AS entities, (SELECT COUNT(*) FROM processes) AS processes, (SELECT MIN(ts) FROM alerts) AS first_alert, (SELECT MAX(ts) FROM alerts) AS last_alert, (SELECT MIN(first_ts) FROM files) AS first_event, (SELECT MAX(last_ts) FROM files) AS last_event", &[])?;
             let modified_rules = std::fs::read_to_string(c.dir.join("rules").join("soc-tool-modified-rules.txt")).unwrap_or_default();
             Ok(json!({"manifest": c.manifest.read().clone(), "files": files, "hosts": hosts, "runs": runs, "counts": counts.into_iter().next(), "modified_rules": modified_rules.lines().collect::<Vec<_>>()}))
@@ -191,7 +216,7 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
             let c = st.case()?;
             let dist = st.dist.read().clone().ok_or_else(|| anyhow!("Hayabusa is not available: {}", st.dist_error.read().clone().unwrap_or_default()))?;
             let req: IngestRequest = p(params)?;
-            if req.inputs.is_empty() {
+            if req.inputs.is_empty() && !req.events_only {
                 bail!("Choose at least one folder or .evtx file");
             }
             crate::ingest::check_inputs(&c.dir, &req.inputs)?;
@@ -269,7 +294,7 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
                 });
             }
             let db = c.db.lock();
-            let mut sql = String::from("SELECT a.id, a.uid, a.ts, a.host, a.computer, a.channel, a.event_id, a.record_id, a.rule_title, a.rule_id, a.level, a.level_num, a.mitre_tactics, a.mitre_tags, a.details, a.is_correlation, a.evtx_file, a.rule_file, a.source, a.source_name, n.tag AS tag FROM alerts a LEFT JOIN annotations n ON n.target_kind='alert' AND n.target_id = CAST(a.id AS TEXT) WHERE a.ts BETWEEN ?1 AND ?2 AND a.level_num >= ?3");
+            let mut sql = String::from("SELECT a.id, a.uid, a.ts, a.host, a.computer, a.channel, a.event_id, a.record_id, a.rule_title, a.rule_id, a.level, a.level_num, a.mitre_tactics, a.mitre_tags, a.details, a.is_correlation, a.evtx_file, a.rule_file, a.source, a.source_name, m.verdict AS tag FROM alerts a LEFT JOIN inv_marks m ON m.alert_id = a.id WHERE a.ts BETWEEN ?1 AND ?2 AND a.level_num >= ?3");
             if !host.is_empty() {
                 sql.push_str(" AND a.host = ?4");
             } else {
@@ -311,7 +336,7 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
         "alert.get" => {
             let c = st.case()?;
             let id = i(params, "id")?;
-            let (alert, rule, cands, ann, run) = {
+            let (alert, rule, cands, ann, run, process) = {
                 let db = c.db.lock();
                 let mut a = query_json(&db, "SELECT * FROM alerts WHERE id = ?1", &[&id])?.into_iter().next().ok_or_else(|| anyhow!("alert {id} not found"))?;
                 if let Some(o) = a.as_object_mut() {
@@ -325,9 +350,10 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
                 let rid = a["rule_id"].as_str().unwrap_or("").to_string();
                 let r = query_json(&db, "SELECT * FROM rules WHERE rule_id = ?1", &[&rid])?.into_iter().next();
                 let cands = query_json(&db, "SELECT c.uid, c.alert_ref, a.ts, a.host, a.rule_title, a.event_id, a.record_id FROM correlation_candidates c JOIN alerts a ON a.id = c.alert_ref WHERE c.alert_id = ?1 ORDER BY a.ts LIMIT 2000", &[&id])?;
-                let ann = query_json(&db, "SELECT * FROM annotations WHERE target_kind='alert' AND target_id = ?1", &[&id.to_string()])?.into_iter().next();
+                let ann = query_json(&db, "SELECT phase, verdict, note, on_timeline, updated FROM inv_marks WHERE alert_id = ?1", &[&id])?.into_iter().next();
                 let run = query_json(&db, "SELECT id, args, output_path, output_sha256 FROM hayabusa_runs WHERE id = ?1", &[&a["run_id"].as_i64().unwrap_or(0)])?.into_iter().next();
-                (a, r, cands, ann, run)
+                let proc = crate::graph::process_of(&db, a["uid"].as_i64(), a["process_guid"].as_str())?;
+                (a, r, cands, ann, run, proc)
             };
             let uid = alert["uid"].as_i64();
             let event = match uid {
@@ -339,7 +365,7 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
             let shown = crate::rules::field_values_for_display(&referenced, if event_data.is_null() { &Value::Null } else { &event_data });
             let hayabusa_fields: Value = serde_json::from_str(alert["all_fields"].as_str().unwrap_or("null")).unwrap_or(Value::Null);
             Ok(json!({"alert": alert, "rule": rule, "event": event, "rule_fields": shown, "hayabusa_fields": hayabusa_fields,
-                      "correlation_candidates": cands, "annotation": ann, "hayabusa_run": run,
+                      "correlation_candidates": cands, "annotation": ann, "hayabusa_run": run, "process": process,
                       "note": "rule_fields lists the fields named in the rule's detection block and this event's value for each. It is not a match result: Hayabusa decided the match."}))
         }
         "events.search" => {
@@ -418,7 +444,20 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
                 None => vec![i(params, "id")?],
             };
             let list = ids.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
-            Ok(json!(query_json(&db, &format!("SELECT * FROM links WHERE id IN ({list}) ORDER BY ts"), &[])?))
+            let mut links = query_json(&db, &format!("SELECT * FROM links WHERE id IN ({list}) ORDER BY ts"), &[])?;
+            for l in &mut links {
+                let id = l["id"].as_i64().unwrap_or(0).to_string();
+                l["annotation"] = json!(query_json(&db, "SELECT * FROM annotations WHERE target_kind='link' AND target_id = ?1", &[&id])?.into_iter().next());
+            }
+            Ok(json!(links))
+        }
+        "timeline.ids" => {
+            let c = st.case()?;
+            let lanes: Vec<String> = serde_json::from_value(params.get("lanes").cloned().unwrap_or_else(|| json!([]))).context("lanes: a list of names")?;
+            let r = p(params)?;
+            let cap = oi(params, "cap").unwrap_or(i64::MAX).clamp(1, crate::inv::MAX_IDS as i64) as usize;
+            let db = c.db.lock();
+            crate::graph::timeline_ids(&db, &r, &lanes, cap)
         }
         "timeline" => {
             let c = st.case()?;
@@ -455,8 +494,8 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
         "annotations.set" => {
             let c = st.case()?;
             let kind = s(params, "target_kind")?;
-            if !matches!(kind, "alert" | "event" | "entity" | "link" | "process") {
-                bail!("target_kind must be alert, event, entity, link or process");
+            if !matches!(kind, "event" | "entity" | "link" | "process") {
+                bail!("target_kind must be event, entity, link or process (the phase, verdict and note of a detection are set with inv.mark)");
             }
             let tag = params.get("tag").and_then(Value::as_str).unwrap_or("");
             if !matches!(tag, "" | "suspicious" | "benign" | "needs review") {
@@ -476,7 +515,8 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
         "annotations.list" => {
             let c = st.case()?;
             let db = c.db.lock();
-            Ok(json!(query_json(&db, "SELECT n.*, CASE n.target_kind WHEN 'alert' THEN (SELECT rule_title || ' @ ' || host FROM alerts WHERE id = CAST(n.target_id AS INTEGER)) WHEN 'entity' THEN (SELECT kind || ': ' || label FROM entities WHERE id = CAST(n.target_id AS INTEGER)) WHEN 'link' THEN (SELECT label FROM links WHERE id = CAST(n.target_id AS INTEGER)) WHEN 'process' THEN (SELECT image FROM processes WHERE pkey = n.target_id) ELSE n.target_id END AS target_label FROM annotations n ORDER BY n.updated DESC", &[])?))
+            let (rows, total) = crate::inv::annotations(&db, params.get("filter").and_then(Value::as_str).unwrap_or(""), oi(params, "limit").unwrap_or(1000).clamp(1, 5000))?;
+            Ok(json!({"rows": rows, "total": total}))
         }
         "offsets.set" => {
             let c = st.case()?;
@@ -636,14 +676,16 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
             let mut file_lines = 0i64;
             let mut file_hash_ok = true;
             for r in &runs {
-                let path = r["output_path"].as_str().unwrap_or("");
-                if path.is_empty() || !std::path::Path::new(path).exists() {
+                let path = std::path::PathBuf::from(r["output_path"].as_str().unwrap_or(""));
+                // a case that was moved keeps the old place in its records; the file is in the case
+                let path = if path.exists() { path } else { c.dir.join("hayabusa").join(path.file_name().unwrap_or_default()) };
+                if !path.is_file() {
                     continue;
                 }
-                if crate::util::sha256_file(std::path::Path::new(path))? != r["output_sha256"].as_str().unwrap_or("") {
+                if crate::util::sha256_file(&path)? != r["output_sha256"].as_str().unwrap_or("") {
                     file_hash_ok = false;
                 }
-                let f = std::io::BufReader::new(std::fs::File::open(path)?);
+                let f = std::io::BufReader::new(std::fs::File::open(&path)?);
                 for l in std::io::BufRead::lines(f) {
                     let l = l?;
                     if l.trim().is_empty() {
@@ -660,6 +702,9 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
             }
             let missing: i64 = want.iter().map(|(k, n)| (n - have.get(k).copied().unwrap_or(0)).max(0)).sum();
             let extra: i64 = have.iter().map(|(k, n)| (n - want.get(k).copied().unwrap_or(0)).max(0)).sum();
+            // the same evidence analysed twice: lines of the later run that were in the case already
+            let dups: i64 = db.query_row("SELECT COALESCE(SUM(duplicates), 0) FROM hayabusa_runs", [], |r| r.get(0))?;
+            let missing = missing - dups;
             let unmapped: i64 = db.query_row("SELECT COUNT(*) FROM alerts WHERE is_correlation = 0 AND uid IS NULL", [], |r| r.get(0))?;
             let no_event: i64 = db.query_row("SELECT COUNT(*) FROM alerts a WHERE a.is_correlation = 0 AND a.uid IS NOT NULL AND NOT EXISTS (SELECT 1 FROM files f WHERE f.id = a.file_id)", [], |r| r.get(0))?;
             let db_rows: i64 = db.query_row("SELECT COUNT(*) FROM alerts", [], |r| r.get(0))?;
@@ -737,6 +782,9 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
         }
         "anomaly.dashboard" => {
             let c = st.case()?;
+            if !st.progress.lock().running {
+                crate::anomaly::refresh(&c)?;
+            }
             let db = c.db.lock();
             crate::anomaly::dashboard(&db)
         }
@@ -751,6 +799,7 @@ pub fn dispatch(st: &Arc<AppState>, method: &str, params: &Value) -> Result<Valu
         "anomaly.rerun" => {
             ensure_idle(st)?;
             let c = st.case()?;
+            let _one = c.anomaly_lock.lock();
             let conn = crate::store::open(&c.dir.join("case.sqlite"))?;
             crate::net::build_conns(&conn)?;
             crate::anomaly::run(&conn, |_, _| {})
@@ -991,7 +1040,7 @@ fn origin(params: &Value) -> Value {
 impl AppState {
     /// The open case's marks (cached per revision) and the revision.
     pub fn marks_for(&self, c: &Case) -> Result<(Arc<crate::discover::Marks>, u64)> {
-        let db = c.db.lock();
+        let db = c.own.lock();
         let rev = crate::inv::rev(&db)?;
         let mut g = self.marks_cache.lock();
         if let Some((d, r, m)) = &*g {
@@ -1004,7 +1053,7 @@ impl AppState {
         Ok((m, rev))
     }
     fn phases(&self) -> Vec<String> {
-        let g = crate::uistate::get_global(&self.settings_dir);
+        let g = crate::uistate::get_global(&self.settings_dir).unwrap_or_default();
         let custom: Vec<String> = g.get("phases").and_then(Value::as_array).map(|a| a.iter().filter_map(|p| p.get("name").and_then(Value::as_str).map(String::from)).collect()).unwrap_or_default();
         if custom.is_empty() {
             DEFAULT_PHASES.iter().map(|s| s.to_string()).collect()
@@ -1056,8 +1105,14 @@ fn dispatch_web(st: &Arc<AppState>, method: &str, params: &Value) -> Option<Resu
                 let c = st.case()?;
                 let ix = discover_index(st, &c)?;
                 let (marks, rev) = st.marks_for(&c)?;
-                let cap = oi(params, "cap").unwrap_or(200_000).clamp(1, 1_000_000) as usize;
+                let cap = oi(params, "cap").unwrap_or(i64::MAX).clamp(1, crate::inv::MAX_IDS as i64) as usize;
                 json!({"ids": ix.ids(&p(params)?, &marks, rev, cap)?})
+            }
+            "discover.place" => {
+                let c = st.case()?;
+                let ix = discover_index(st, &c)?;
+                let (marks, rev) = st.marks_for(&c)?;
+                json!({"place": ix.place(&p(params)?, &marks, rev, i(params, "id")? as u64)?})
             }
             "discover.field_stats" => {
                 let c = st.case()?;
@@ -1122,12 +1177,12 @@ fn dispatch_web(st: &Arc<AppState>, method: &str, params: &Value) -> Option<Resu
             }
             "inv.list" => {
                 let c = st.case()?;
-                let db = c.db.lock();
+                let db = c.own.lock();
                 crate::inv::list(&db)?
             }
             "inv.timeline" => {
                 let c = st.case()?;
-                let db = c.db.lock();
+                let db = c.own.lock();
                 crate::inv::timeline(&db)?
             }
             "inv.mark" | "inv.restore" | "inv.manual_set" | "inv.manual_delete" | "inv.import" | "inv.mark_query" | "inv.batch" | "inv.reset" | "inv.box_note" => {
@@ -1138,17 +1193,17 @@ fn dispatch_web(st: &Arc<AppState>, method: &str, params: &Value) -> Option<Resu
                         let ix = discover_index(st, &c)?;
                         let (marks, rev) = st.marks_for(&c)?;
                         let req: crate::discover::DiscoverRequest = p(params.get("request").unwrap_or(&Value::Null))?;
-                        let ids = ix.ids(&req, &marks, rev, 200_000)?;
+                        let ids = ix.ids(&req, &marks, rev, crate::inv::MAX_IDS)?;
                         let mut pm = params.clone();
                         pm["ids"] = json!(ids);
                         if let Some(o) = pm.as_object_mut() {
                             o.remove("request");
                         }
-                        let db = c.db.lock();
+                        let db = c.own.lock();
                         crate::inv::mark(&db, &pm)?
                     }
                     _ => {
-                        let db = c.db.lock();
+                        let db = c.own.lock();
                         match method {
                             "inv.mark" => crate::inv::mark(&db, params)?,
                             "inv.restore" => crate::inv::restore(&db, params)?,
@@ -1161,25 +1216,28 @@ fn dispatch_web(st: &Arc<AppState>, method: &str, params: &Value) -> Option<Resu
                         }
                     }
                 };
+                c.tidy_journal();
                 st.bus.publish(json!({"type": "inv", "rev": out["rev"], "origin": origin(params), "method": method}));
                 out
             }
             "inv.export" => {
                 let c = st.case()?;
                 let name = c.manifest.read().name.clone();
-                let db = c.db.lock();
+                let db = c.own.lock();
                 crate::inv::export(&db, &name)?
             }
             "ui.get" => {
-                let global = crate::uistate::get_global(&st.settings_dir);
+                // read before the state: every change up to this number is in the answer
+                let seq = st.bus.seq();
+                let global = crate::uistate::get_global(&st.settings_dir)?;
                 let case = match st.case.read().clone() {
                     Some(c) => {
-                        let db = c.db.lock();
+                        let db = c.own.lock();
                         Value::Object(crate::uistate::get_case(&db)?)
                     }
                     None => Value::Null,
                 };
-                json!({"global": global, "case": case, "defaults": crate::uistate::get_defaults(&st.settings_dir), "phases_default": DEFAULT_PHASES})
+                json!({"seq": seq, "global": global, "case": case, "defaults": crate::uistate::get_defaults(&st.settings_dir), "phases_default": DEFAULT_PHASES})
             }
             "ui.set" => {
                 let scope = params.get("scope").and_then(Value::as_str).unwrap_or("global");
@@ -1187,8 +1245,9 @@ fn dispatch_web(st: &Arc<AppState>, method: &str, params: &Value) -> Option<Resu
                 match scope {
                     "case" => {
                         let c = st.case()?;
-                        let db = c.db.lock();
+                        let db = c.own.lock();
                         crate::uistate::patch_case(&db, &patch)?;
+                        c.tidy_journal();
                     }
                     _ => {
                         crate::uistate::patch_global(&st.settings_dir, &patch)?;
@@ -1286,5 +1345,45 @@ fn dispatch_web(st: &Arc<AppState>, method: &str, params: &Value) -> Option<Resu
     match r {
         Err(e) if e.to_string() == "__not_web__" => None,
         other => Some(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On a large case a data page can hold the shared connection for many seconds. Marks, the timeline, the lists and the
+    /// settings go on meanwhile (up to 2.1 they stood in the same line).
+    #[test]
+    fn the_analysts_work_never_waits_for_a_page() {
+        let root = std::env::temp_dir().join(format!("hg-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let st = Arc::new(AppState::new(None, root.join("settings"), "test"));
+        dispatch(&st, "case.create", &json!({"dir": root.join("x.case").to_string_lossy(), "name": "x"})).unwrap();
+        let c = st.case().unwrap();
+        let calculating = c.db.lock();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let st2 = st.clone();
+        std::thread::spawn(move || {
+            let asked = [
+                ("inv.manual_set", json!({"ts": 1, "title": "Call from the help desk"})),
+                ("inv.timeline", Value::Null),
+                ("ui.set", json!({"scope": "case", "patch": {"range": {"from": 1, "to": 2}}})),
+                ("ui.get", Value::Null),
+                ("inv.list", Value::Null),
+                ("discover.status", Value::Null),
+                ("status", Value::Null),
+            ];
+            let _ = tx.send(asked.into_iter().map(|(m, p)| dispatch(&st2, m, &p).unwrap()).collect::<Vec<_>>());
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("they waited for the page");
+        drop(calculating);
+        assert_eq!(got[1]["manual"][0]["title"], "Call from the help desk");
+        assert_eq!(got[3]["case"]["range"]["to"], 2);
+        // what one connection writes the other one reads
+        assert_eq!(c.db.lock().query_row("SELECT COUNT(*) FROM inv_manual", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        *st.case.write() = None;
+        drop(c);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

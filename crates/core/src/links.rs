@@ -34,12 +34,15 @@ pub fn post_process(case: &Arc<Case>, p: &ProgressHandle) -> Result<()> {
     let conn = crate::store::open(&case.dir.join("case.sqlite"))?;
     log(p, "Resolving process ancestry");
     resolve_processes(&conn)?;
+    case.give_way();
     log(p, "Marking graph edges backed by Hayabusa detections");
     mark_detection_edges(&conn)?;
     log(p, "Indexing fired rules");
     index_fired_rules(case, &conn)?;
+    case.give_way();
     log(p, "Finding candidate events for correlation detections");
     correlation_candidates(&conn)?;
+    case.give_way();
     log(p, "Building analyst-view links and clock-skew estimates");
     rebuild_links(&conn)?;
     Ok(())
@@ -61,7 +64,21 @@ INSERT INTO edges(kind, src, dst, ts, uid, host, event_id, channel, user, label)
   JOIN entities ce ON ce.kind = 'process' AND ce.key = c.pkey;
 "#,
     )?;
-    Ok(())
+    pair_processes(c)
+}
+
+/// With Sysmon and process auditing on, every process start is in the case twice: as Sysmon 1 and as Security 4688. The
+/// 4688 record gets the key of its Sysmon `twin` (same computer, process ID and program, at most 3 s apart), and the
+/// process tree shows the two as one process.
+pub fn pair_processes(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "UPDATE processes SET twin = (
+           SELECT s.pkey FROM processes s WHERE s.host = processes.host AND s.pid = processes.pid AND s.source = 'Sysmon 1'
+             AND s.ts BETWEEN processes.ts - 3000000 AND processes.ts + 3000000 AND LOWER(s.image) = LOWER(processes.image)
+           ORDER BY ABS(s.ts - processes.ts) LIMIT 1)
+         WHERE source = 'Security 4688' AND EXISTS (SELECT 1 FROM processes WHERE source = 'Sysmon 1');",
+    )?;
+    crate::store::set_meta(c, "processes_paired", "1")
 }
 
 fn mark_detection_edges(c: &Connection) -> Result<()> {
@@ -85,13 +102,17 @@ DROP TABLE IF EXISTS temp.uid_level;
 }
 
 fn index_fired_rules(case: &Arc<Case>, c: &Connection) -> Result<()> {
-    let idx = crate::rules::RuleIndex::build(&case.dir.join("rules"))?;
     let ids: Vec<(String, String, String)> = {
         let mut st = c.prepare("SELECT rule_id, MIN(rule_file), MIN(rule_title) FROM alerts WHERE rule_id <> '' AND rule_id NOT IN (SELECT rule_id FROM rules) GROUP BY rule_id")?;
         let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
         v
     };
-    let tx = c.unchecked_transaction()?;
+    if ids.is_empty() {
+        return Ok(()); // every rule is known already: no need to read thousands of rule files again
+    }
+    let idx = crate::rules::RuleIndex::build(&case.dir.join("rules"))?;
+    // the rule files first: reading hundreds of them takes seconds on a hard disk, and nobody else can write while a change is open
+    let mut found = Vec::new();
     for (id, rule_file, title) in ids {
         // Normal case: the ID is in a rule file. Otherwise Hayabusa generated the ID (referenced rule of a
         // temporal correlation): resolve by file name + title and keep the original ID visible.
@@ -105,11 +126,15 @@ fn index_fired_rules(case: &Arc<Case>, c: &Connection) -> Result<()> {
         if let Ok(ri) = crate::rules::load_rule(&path, &lookup_id) {
             let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
             let corr = if note.is_empty() { ri.correlation.to_string() } else { json!({"note": note}).to_string() };
-            tx.execute(
-                "INSERT OR REPLACE INTO rules(rule_id, title, rule_file, rule_path, sha256, yaml, modified, status, level, referenced_fields, correlation) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-                params![id, ri.title, file, ri.path, ri.sha256, ri.yaml, ri.modified, ri.status, ri.level, serde_json::to_string(&ri.referenced_fields)?, corr],
-            )?;
+            found.push((id, ri, file, corr));
         }
+    }
+    let tx = crate::store::begin(c)?;
+    for (id, ri, file, corr) in &found {
+        tx.execute(
+            "INSERT OR REPLACE INTO rules(rule_id, title, rule_file, rule_path, sha256, yaml, modified, status, level, referenced_fields, correlation) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![id, ri.title, file, ri.path, ri.sha256, ri.yaml, ri.modified, ri.status, ri.level, serde_json::to_string(&ri.referenced_fields)?, corr],
+        )?;
     }
     tx.commit()?;
     Ok(())
@@ -141,9 +166,10 @@ fn correlation_candidates(c: &Connection) -> Result<()> {
     if corr.is_empty() {
         return Ok(());
     }
-    let tx = c.unchecked_transaction()?;
+    // looked up first and written in one go: nobody else can write while a change is open
+    let mut found: Vec<(i64, i64, i64)> = Vec::new();
     for (aid, ts, rule_id, af) in corr {
-        let (corr_def, path): (String, String) = match tx.query_row("SELECT correlation, rule_path FROM rules WHERE rule_id=?1", params![rule_id], |r| Ok((r.get(0)?, r.get(1)?))) {
+        let (corr_def, path): (String, String) = match c.query_row("SELECT correlation, rule_path FROM rules WHERE rule_id=?1", params![rule_id], |r| Ok((r.get(0)?, r.get(1)?))) {
             Ok(x) => x,
             Err(_) => continue,
         };
@@ -164,7 +190,7 @@ fn correlation_candidates(c: &Connection) -> Result<()> {
         // (temporal correlations); the latter are matched by rule file + title.
         let title_clause = if ref_titles.is_empty() { String::new() } else { format!(" OR (rule_file = ? AND rule_title IN ({ph_titles}))") };
         let sql = format!("SELECT a.id, a.uid, COALESCE(f.all_fields, 'null') FROM alerts a LEFT JOIN alert_all_fields f ON f.id = a.id WHERE is_correlation = 0 AND ts >= ? AND ts <= ? AND (rule_id IN ({ph_ids}){title_clause}) ORDER BY ts LIMIT 5000");
-        let mut st = tx.prepare(&sql)?;
+        let mut st = c.prepare(&sql)?;
         let mut pv: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(ts), Box::new(ts + span)];
         for r in &ref_ids {
             pv.push(Box::new(r.clone()));
@@ -186,8 +212,15 @@ fn correlation_candidates(c: &Connection) -> Result<()> {
                 _ => false,
             });
             if ok {
-                tx.execute("INSERT OR IGNORE INTO correlation_candidates(alert_id, uid, alert_ref) VALUES (?1,?2,?3)", params![aid, uid.unwrap_or(0), cid])?;
+                found.push((aid, uid.unwrap_or(0), cid));
             }
+        }
+    }
+    let tx = crate::store::begin(c)?;
+    {
+        let mut ins = tx.prepare("INSERT OR IGNORE INTO correlation_candidates(alert_id, uid, alert_ref) VALUES (?1,?2,?3)")?;
+        for (alert, uid, of) in found {
+            ins.execute(params![alert, uid, of])?;
         }
     }
     tx.commit()?;
@@ -453,7 +486,17 @@ pub fn rebuild_links(c: &Connection) -> Result<()> {
     }
 
     // Backing detections: Hayabusa alerts on any of the evidence events.
-    let tx = c.unchecked_transaction()?;
+    let tx = crate::store::begin(c)?;
+    // The links get new numbers. What the analyst wrote on one follows it (the same kind, hosts, account and evidence); a note on a
+    // link that is gone is kept, but never lands on another one.
+    const SAME: &str = "kind || '|' || COALESCE(src_host,'') || '|' || COALESCE(dst_host,'') || '|' || COALESCE(user,'') || '|' || evidence";
+    let noted: Vec<(i64, String)> = tx
+        .prepare(&format!("SELECT n.id, l.sig FROM annotations n JOIN (SELECT id, {SAME} AS sig FROM links) l ON l.id = CAST(n.target_id AS INTEGER) WHERE n.target_kind = 'link'"))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    if !noted.is_empty() {
+        tx.execute("UPDATE annotations SET target_id = 'gone-' || id WHERE target_kind = 'link' AND target_id NOT LIKE 'gone-%'", [])?;
+    }
     tx.execute("DELETE FROM links", [])?;
     tx.execute("DELETE FROM skew WHERE method = 'paired 4648/4624'", [])?;
     {
@@ -477,6 +520,9 @@ pub fn rebuild_links(c: &Connection) -> Result<()> {
             let med = s[s.len() / 2].0;
             let ev: Vec<Value> = s.iter().take(20).map(|(d, u1, u2)| json!({"delta_us": d, "source_uid": u1, "target_uid": u2})).collect();
             ins_skew.execute(params![a, b, med, s.len() as i64, Value::Array(ev).to_string()])?;
+        }
+        for (note, sig) in noted {
+            tx.execute(&format!("UPDATE annotations SET target_id = (SELECT CAST(id AS TEXT) FROM links WHERE {SAME} = ?2) WHERE id = ?1 AND EXISTS (SELECT 1 FROM links WHERE {SAME} = ?2)"), params![note, sig])?;
         }
     }
     tx.commit()?;
@@ -535,6 +581,36 @@ mod tests {
             params![uid, ts, host, eid, kind, user, ip, ws, lt, target, service],
         )
         .unwrap();
+    }
+
+    /// Links are numbered anew by every analysis and every clock offset: a note stood on whichever link got the number.
+    #[test]
+    fn a_note_follows_its_link() {
+        let (c, path) = db();
+        c.execute("INSERT INTO host_ips VALUES ('PC1','10.0.0.5',900,'Sysmon 3 SourceIp (initiated)')", []).unwrap();
+        ke(&c, 11, T0, "PC2", 4624, "logon_success", "CORP\\amy", "10.0.0.5", "PC1", "3", "", "");
+        ke(&c, 12, T0 + 60 * S, "PC2", 4624, "logon_success", "CORP\\jdoe", "10.0.0.5", "PC1", "3", "", "");
+        rebuild_links(&c).unwrap();
+        let on = |note: &str| c.query_row("SELECT l.user FROM annotations n JOIN links l ON CAST(l.id AS TEXT) = n.target_id WHERE n.target_kind = 'link' AND n.note = ?1", [note], |r| r.get::<_, String>(0)).ok();
+        let write = |user: &str, note: &str| c.execute("INSERT INTO annotations(target_kind, target_id, note, created, updated) SELECT 'link', CAST(id AS TEXT), ?2, '', '' FROM links WHERE user = ?1", params![user, note]).unwrap();
+        assert_eq!((write("CORP\\amy", "about amy"), write("CORP\\jdoe", "about jdoe")), (1, 1));
+        // more logs: a link before the others, so that every number moves on
+        ke(&c, 1, T0 - 60 * S, "PC2", 4624, "logon_success", "CORP\\bob", "10.0.0.5", "PC1", "3", "", "");
+        rebuild_links(&c).unwrap();
+        assert_eq!((on("about amy").as_deref(), on("about jdoe").as_deref()), (Some("CORP\\amy"), Some("CORP\\jdoe")));
+        // the link of one is gone: its note is kept and stands on no other link, also after another time
+        c.execute("DELETE FROM key_events WHERE uid = 11", []).unwrap();
+        rebuild_links(&c).unwrap();
+        rebuild_links(&c).unwrap();
+        assert_eq!((on("about amy"), on("about jdoe").as_deref()), (None, Some("CORP\\jdoe")));
+        // both are listed, each with a name that a reader understands
+        crate::inv::init(&c).unwrap(); // (the marks of detections are listed with them)
+        let named = |note: &str| crate::inv::annotations(&c, "", 100).unwrap().0.into_iter().find(|a| a["note"] == note).unwrap()["target_label"].as_str().unwrap().to_string();
+        assert_eq!(named("about amy"), "a connection that the last analysis no longer found");
+        assert_eq!(named("about jdoe"), c.query_row("SELECT label FROM links WHERE user = 'CORP\\jdoe'", [], |r| r.get::<_, String>(0)).unwrap());
+        assert_eq!(crate::inv::annotations(&c, "", 100).unwrap().1, 2);
+        drop(c);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
@@ -621,6 +697,51 @@ mod tests {
         rebuild_links(&c).unwrap();
         let n: i64 = c.query_row("SELECT COUNT(*) FROM links WHERE kind='explicit_creds_then_logon'", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 4, "after correction the pairs link");
+        drop(c);
+        let _ = std::fs::remove_file(path);
+    }
+    /// Marks go to the case on a connection of their own while an analysis builds the links. SQLite refuses a transaction that
+    /// has read and then wants to write when somebody else wrote in between, at once and whatever the timeout: one mark at the
+    /// wrong moment ended the whole analysis with "database is locked".
+    #[test]
+    fn marks_made_meanwhile_do_not_end_the_analysis() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (c, path) = db();
+        crate::inv::init(&c).unwrap();
+        c.execute(r#"INSERT INTO rules(rule_id, title, rule_path, correlation) VALUES ('many', 'Many failed logons', 'none.yml', '{"type":"event_count","rules":["one"],"timespan":"5m"}')"#, []).unwrap();
+        for (id, h) in [(1, "PC1"), (2, "PC2")] {
+            c.execute("INSERT INTO entities(id, kind, key, label) VALUES (?1, 'host', ?2, ?2)", params![id, h]).unwrap();
+        }
+        for i in 0..40i64 {
+            c.execute("INSERT INTO alerts(uid, ts, host, level_num, level, rule_title, rule_id, is_correlation, raw_sha256) VALUES (NULL, ?1, 'PC2', 3, 'medium', 'Many failed logons', 'many', 1, '')", [T0 + i * 600 * S]).unwrap();
+            for k in 0..5 {
+                c.execute("INSERT INTO alerts(uid, ts, host, level_num, level, rule_title, rule_id, raw_sha256) VALUES (?1, ?2, 'PC2', 2, 'low', 'Failed logon', 'one', '')", params![i * 10 + k, T0 + i * 600 * S + k * S]).unwrap();
+                c.execute("INSERT INTO edges(kind, src, dst, ts, uid, host) VALUES ('logon', 1, 2, ?1, ?2, 'PC2')", params![T0 + i * 600 * S + k * S, i * 10 + k]).unwrap();
+            }
+        }
+        let (stop, marked) = (AtomicBool::new(false), std::sync::atomic::AtomicU32::new(0));
+        let own = crate::store::open(&path).unwrap();
+        let built = std::thread::scope(|s| {
+            s.spawn(|| {
+                let own = own;
+                while !stop.load(Ordering::Relaxed) {
+                    crate::inv::manual_set(&own, &json!({"ts": T0, "title": "Call from the help desk"})).unwrap();
+                    marked.fetch_add(1, Ordering::Relaxed);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            });
+            // until forty marks were made in between
+            let t = std::time::Instant::now();
+            let mut built = Ok(());
+            while built.is_ok() && marked.load(Ordering::Relaxed) < 40 && t.elapsed().as_secs() < 60 {
+                built = correlation_candidates(&c).and_then(|_| crate::net::build_conns(&c)).map(|n| assert_eq!(n, 200));
+            }
+            stop.store(true, Ordering::Relaxed);
+            built
+        });
+        built.expect("the analysis goes on while the analyst works");
+        assert!(marked.load(Ordering::Relaxed) >= 40, "and the analyst gets a turn");
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM correlation_candidates", [], |r| r.get::<_, i64>(0)).unwrap(), 200);
         drop(c);
         let _ = std::fs::remove_file(path);
     }

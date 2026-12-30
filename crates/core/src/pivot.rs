@@ -396,11 +396,14 @@ pub fn events(case: &Case, req: &PivotEventsRequest) -> Result<Value> {
 /// Starting points for a case: internet addresses with successful logons, the most targeted accounts,
 /// and process images behind the highest detections.
 pub fn suggest(case: &Case) -> Result<Value> {
-    let db = case.db.lock();
-    let ips = query_json(&db, "SELECT src AS value, SUM(outcome='ok') AS ok, COUNT(*) AS n FROM conns WHERE src_kind = 'ip' GROUP BY src ORDER BY ok DESC, n DESC LIMIT 4", &[])?;
-    let users = query_json(&db, "SELECT user AS value, COUNT(*) AS n FROM conns WHERE user IS NOT NULL AND user <> '' AND user <> '-' GROUP BY lower(user) ORDER BY n DESC LIMIT 4", &[])?;
+    starting_points(&case.db.lock())
+}
+pub(crate) fn starting_points(db: &rusqlite::Connection) -> Result<Value> {
+    use crate::net::LOGON; // a visit of a web server is a connection, not a logon
+    let ips = query_json(db, &format!("SELECT src AS value, SUM(outcome='ok' AND {LOGON}) AS ok, COUNT(*) AS n FROM conns WHERE src_kind = 'ip' GROUP BY src ORDER BY ok DESC, n DESC LIMIT 4"), &[])?;
+    let users = query_json(db, &format!("SELECT user AS value, COUNT(*) AS n FROM conns WHERE user IS NOT NULL AND user <> '' AND user <> '-' AND {LOGON} GROUP BY lower(user) ORDER BY n DESC LIMIT 4"), &[])?;
     let files = query_json(
-        &db,
+        db,
         "SELECT p.image AS value, COUNT(*) AS n FROM processes p WHERE p.image IS NOT NULL AND p.image <> '' AND p.uid IN (SELECT uid FROM alerts WHERE level_num >= 4 AND uid IS NOT NULL LIMIT 20000) GROUP BY lower(p.image) ORDER BY n DESC LIMIT 4",
         &[],
     )?;

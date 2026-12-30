@@ -7,7 +7,16 @@ use std::path::{Path, PathBuf};
 
 /// SHA-256 of a file, read through a read-only handle.
 pub fn sha256_file(path: &Path) -> Result<String> {
-    let f = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    // a scanner may hold a file for a moment after it was copied
+    let mut f = File::open(path);
+    for _ in 0..4 {
+        if !matches!(f.as_ref().err().and_then(|e| e.raw_os_error()), Some(5 | 32 | 33)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        f = File::open(path);
+    }
+    let f = f.with_context(|| format!("open {}", path.display()))?;
     let mut r = BufReader::with_capacity(1 << 20, f);
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];

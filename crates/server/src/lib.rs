@@ -51,15 +51,15 @@ pub struct Options {
 /// Methods that only read. After any other successful call every window is told that data changed.
 const READ_ONLY: &[&str] = &[
     "status", "progress", "case.overview", "skew.report", "alerts.list", "alert.get", "events.search", "events.histogram", "event.get", "graph", "graph.edge_events",
-    "entity.get", "link.get", "timeline", "summary", "process.hosts", "process.tree", "process.detail", "annotations.list", "views.list", "ioc.preview", "fs.list",
+    "entity.get", "link.get", "timeline", "timeline.ids", "summary", "process.hosts", "process.tree", "process.detail", "annotations.list", "views.list", "ioc.preview", "fs.list",
     "rules.sources", "fs.storage", "pivot.search", "pivot.events", "pivot.suggest", "alert.raw", "rules.preview_dir", "rules.case_report", "net.topology",
     "net.edge_detail", "net.edge_events", "devices.list", "device.detail", "anomaly.dashboard", "anomaly.get", "alerts.feed", "alerts.group_items",
     "verify.event_links", "verify.parity", "search.fields", "search.field_stats", "search.explain", "search.histogram", "intel.status", "intel.list", "intel.get",
     "intel.settings_get", "discover.status", "discover.search", "discover.ids", "discover.field_stats", "discover.values", "discover.fields", "discover.validate",
-    "discover.get", "discover.get_many", "discover.surrounding", "inv.list", "inv.timeline", "inv.export", "ui.get", "app.info", "case.import_report",
+    "discover.get", "discover.get_many", "discover.surrounding", "discover.column", "discover.place", "inv.list", "inv.timeline", "inv.export", "ui.get", "app.info", "case.import_report",
 ];
 /// Methods that announce their own, more precise events.
-const SELF_ANNOUNCING: &[&str] = &["inv.mark", "inv.mark_query", "inv.restore", "inv.manual_set", "inv.manual_delete", "inv.import", "ui.set", "ui.save_default", "app.quit"];
+const SELF_ANNOUNCING: &[&str] = &["inv.mark", "inv.mark_query", "inv.restore", "inv.manual_set", "inv.manual_delete", "inv.import", "inv.batch", "inv.reset", "inv.box_note", "ui.set", "ui.save_default", "app.quit"];
 
 pub struct Server {
     pub port: u16,
@@ -96,6 +96,8 @@ fn mime(path: &str) -> &'static str {
         "json" | "map" => "application/json",
         "svg" => "image/svg+xml",
         "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
         "ico" => "image/x-icon",
         "woff2" => "font/woff2",
         "woff" => "font/woff",
@@ -366,20 +368,25 @@ async fn events(State(sv): State<Arc<Server>>, headers: HeaderMap) -> Response<B
     let guard = ClientGuard(sv.clone());
     let rx = sv.st.bus.subscribe();
     let (tx, trx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    // bridge: the bus is synchronous, the stream asynchronous
-    std::thread::spawn(move || loop {
-        match rx.recv_timeout(Duration::from_secs(15)) {
-            Ok(s) => {
-                if tx.send(s).is_err() {
-                    break;
+    // Bridge: the bus is synchronous, the stream asynchronous. An empty message is a keep-alive. The first two come early: a
+    // program that inspects web traffic (an antivirus) passes the beginning of an answer on only when more of it follows
+    // about a second later, and the first changes would wait up to 15 s with it.
+    std::thread::spawn(move || {
+        let start = Instant::now();
+        let mut early = [1100, 2200].map(Duration::from_millis).into_iter().peekable();
+        loop {
+            let wait = early.peek().map_or(Duration::from_secs(15), |at| at.saturating_sub(start.elapsed()));
+            let s = match rx.recv_timeout(wait) {
+                Ok(s) => s,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                    early.next();
+                    String::new()
                 }
+                Err(_) => break,
+            };
+            if tx.send(s).is_err() {
+                break;
             }
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                if tx.send(String::new()).is_err() {
-                    break;
-                }
-            }
-            Err(_) => break,
         }
     });
     let hello = json!({"type": "hello", "seq": sv.st.bus.seq(), "clients": sv.clients()}).to_string();

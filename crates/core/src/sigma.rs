@@ -1038,11 +1038,15 @@ pub fn prepare_dir(conv: &Converter, src: &Path, out: &Path) -> Result<DirReport
         .filter(|e| e.file_type().is_file() && e.path().extension().map(|x| x.eq_ignore_ascii_case("yml") || x.eq_ignore_ascii_case("yaml")).unwrap_or(false))
         .map(|e| e.into_path())
         .collect();
+    let mut retry = crate::hayabusa::Retry::new();
     for f in files {
         let rel = f.strip_prefix(src).unwrap_or(&f).to_string_lossy().replace('\\', "/");
-        let Ok(raw) = std::fs::read_to_string(&f) else {
-            rep.failed.push((rel, "not UTF-8 text".into()));
-            continue;
+        let raw = match retry.run(|| std::fs::read_to_string(&f)) {
+            Ok(t) => t,
+            Err(e) => {
+                rep.failed.push((rel, if e.kind() == std::io::ErrorKind::InvalidData { "not UTF-8 text".into() } else { crate::hayabusa::block_reason(&e) }));
+                continue;
+            }
         };
         // only Windows event-log rules (or Hayabusa-style rules that name a Channel)
         let low = raw.to_ascii_lowercase();
@@ -1077,7 +1081,10 @@ pub fn prepare_dir(conv: &Converter, src: &Path, out: &Path) -> Result<DirReport
                     let sub = if c.sysmon { "sysmon" } else { "builtin" };
                     let dst = out.join(sub).join(format!("{stem}.yml"));
                     crate::util::ensure_dir(dst.parent().unwrap())?;
-                    std::fs::write(&dst, &c.yaml)?;
+                    if let Err(e) = retry.run(|| std::fs::write(&dst, &c.yaml)) {
+                        rep.failed.push((rel.clone(), crate::hayabusa::block_reason(&e)));
+                        continue;
+                    }
                     rep.output_files += 1;
                     for id in c.ids {
                         rep.ids.push((id, rel.clone()));

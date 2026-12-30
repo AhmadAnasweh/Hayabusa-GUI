@@ -21,6 +21,14 @@ pub fn open(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// Start a change of the case database. It takes the write lock at once, and waits for it if need be. Several connections write
+/// to a case (the analysis, the pages, the analyst's marks): SQLite refuses a transaction that has read and asks for the lock
+/// later when another connection wrote in between, at once and whatever the timeout ("database is locked"), and one mark made
+/// at the wrong moment ended a whole analysis.
+pub fn begin(c: &Connection) -> Result<rusqlite::Transaction<'_>> {
+    Ok(rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?)
+}
+
 /// Fold the write-ahead log back into the database file and truncate it. An analysis leaves gigabytes in
 /// the log, and while they are there every page read of every view first looks through the log's index.
 /// First a passive pass (never blocks a reader or writer: it copies everything it can), then a truncating
@@ -51,6 +59,8 @@ pub fn wal_bytes(db: &Path) -> u64 {
 ///     Windows' file cache instead of collecting it from the disk in thousands of scattered reads (a hard
 ///     disk manages about a hundred of those a second, but reads 100+ MB/s in one straight pass). Skipped
 ///     when the file is larger than half of the free memory: the cache would only push itself out.
+///     On a hard disk a file of up to 1 GB is read at once and at normal priority: the first page is faster when
+///     it does not have to collect the same data piece by piece.
 pub fn background_maintenance(db: &Path, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> std::thread::JoinHandle<()> {
     use std::sync::atomic::Ordering;
     let db = db.to_path_buf();
@@ -64,14 +74,18 @@ pub fn background_maintenance(db: &Path, stop: std::sync::Arc<std::sync::atomic:
                 Err(e) => log::warn!("journal compaction of {} failed: {e:#}", db.display()),
             }
         }
-        // let the first page's query reach the disk first
-        for _ in 0..15 {
-            if stop.load(Ordering::Relaxed) {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
         let size = std::fs::metadata(&db).map(|m| m.len()).unwrap_or(0);
+        if size <= 1 << 30 && db.parent().and_then(crate::drive::info).is_some_and(|d| d.kind == "hdd") {
+            background_priority(false);
+        } else {
+            // let the first page's query reach the disk first
+            for _ in 0..15 {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
         let avail = crate::drive::memory().available_bytes;
         if size == 0 || (avail > 0 && size > avail / 2) {
             log::info!("warm-up skipped: database {} MB, {} MB memory available", size >> 20, avail >> 20);
@@ -92,6 +106,23 @@ pub fn background_maintenance(db: &Path, stop: std::sync::Arc<std::sync::atomic:
         background_priority(false);
         log::info!("warm-up read {} MB in {:?}", read >> 20, t.elapsed());
     })
+}
+
+/// Read a file once from start to end, so that queries jumping around in it find it in Windows' file cache. On a hard disk
+/// 300,000 scattered reads take many minutes, the straight pass a few seconds. Skipped when it would not fit.
+pub fn read_ahead(p: &Path) {
+    let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let avail = crate::drive::memory().available_bytes;
+    if size == 0 || (avail > 0 && size > avail / 10 * 7) {
+        return;
+    }
+    let t = std::time::Instant::now();
+    if let Ok(mut f) = std::fs::File::open(p) {
+        use std::io::Read;
+        let mut buf = vec![0u8; 8 << 20];
+        while matches!(f.read(&mut buf), Ok(n) if n > 0) {}
+    }
+    log::info!("read ahead {} MB in {:?}", size >> 20, t.elapsed());
 }
 
 /// Background mode for the current thread: lower CPU and disk priority (Windows), or back to normal.
@@ -279,6 +310,13 @@ CREATE TABLE IF NOT EXISTS saved_views (id INTEGER PRIMARY KEY, name TEXT NOT NU
     if !cols.iter().any(|x| x == "raw_off") {
         c.execute_batch("ALTER TABLE alerts ADD COLUMN raw_off INTEGER; ALTER TABLE alerts ADD COLUMN raw_len INTEGER;")?;
     }
+    // 2.2: whether a file's raw events are really in the case ('pending' until its events are written and indexed, then
+    // 'done'; 'failed' + the reason when it cannot be read; NULL in cases from older builds)
+    for (table, col, def) in [("files", "state", "TEXT"), ("files", "error", "TEXT"), ("hayabusa_runs", "duplicates", "INTEGER DEFAULT 0"), ("processes", "twin", "TEXT")] {
+        if !has_column(c, table, col)? {
+            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {def};"))?;
+        }
+    }
     // one way to read a detection's event fields in either layout
     let src = if cols.iter().any(|x| x == "all_fields") { "alerts" } else { "alert_fields" };
     c.execute_batch(&format!("CREATE VIEW IF NOT EXISTS alert_all_fields AS SELECT id, all_fields FROM {src};"))?;
@@ -359,7 +397,7 @@ pub fn query_json(c: &Connection, sql: &str, p: &[&dyn rusqlite::ToSql]) -> Resu
 
 /// Rebuild `alert_groups` from `alerts` (one pass over the table).
 pub fn build_alert_groups(c: &Connection) -> Result<usize> {
-    let tx = c.unchecked_transaction()?;
+    let tx = begin(c)?;
     tx.execute("DELETE FROM alert_groups", [])?;
     let n = tx.execute(
         "INSERT INTO alert_groups(source, source_name, rule_id, host, level, n, first_ts, last_ts, files, mitre_tags, rule_file, sample_id, details, channel, event_id, rule_title)

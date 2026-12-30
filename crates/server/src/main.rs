@@ -2,6 +2,7 @@
 //! headless command line over the same core:
 //!   soc-server serve  [--port 0] [--hayabusa DIR] [--static DIR] [--case DIR] [--url-file FILE] [--idle-exit-min N]
 //!   soc-server ingest --case DIR [--name N] --input PATH [--input PATH ...] [--ioc FILE] [--rules DIR] [--host-from folder]
+//!   soc-server ingest --case DIR --events-only                                 (read the events an earlier analysis did not)
 //!   soc-server import --case DIR [--name N] --file PATH [--file PATH ...]      (Hayabusa CSV / JSON results)
 //!   soc-server ioc-gen --input FILE --out DIR
 //!   soc-server call --case DIR --method M [--params JSON]
@@ -109,7 +110,7 @@ fn ingest_cli(args: &[String], hb: PathBuf) -> Result<()> {
     let st = Arc::new(AppState::new(Some(hb), settings_dir(), "cli"));
     let case = arg(args, "--case").ok_or_else(|| anyhow!("--case required"))?;
     open_or_create(&st, &case, &arg(args, "--name").unwrap_or_else(|| "case".into()))?;
-    let req = json!({"inputs": args_all(args, "--input"), "ioc_files": args_all(args, "--ioc"), "custom_rule_dirs": args_all(args, "--rules"), "rule_packs": args_all(args, "--pack"), "host_from": arg(args, "--host-from").unwrap_or_default()});
+    let req = json!({"events_only": args.iter().any(|a| a == "--events-only"), "inputs": args_all(args, "--input"), "ioc_files": args_all(args, "--ioc"), "custom_rule_dirs": args_all(args, "--rules"), "rule_packs": args_all(args, "--pack"), "host_from": arg(args, "--host-from").unwrap_or_default()});
     dispatch(&st, "ingest.start", &req)?;
     wait_progress(&st)?;
     let pr = st.progress.lock().clone();

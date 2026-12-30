@@ -229,6 +229,31 @@ impl SearchIndex {
         Ok(self.index.writer_with_num_threads(4, 1_000_000_000)?)
     }
 
+    fn events_query(&self, file_id: Option<i64>) -> Box<dyn Query> {
+        let kind: Box<dyn Query> = Box::new(TermQuery::new(Term::from_field_text(self.f.kind, "event"), IndexRecordOption::Basic));
+        match file_id {
+            None => kind,
+            Some(id) => Box::new(BooleanQuery::new(vec![(Occur::Must, kind), (Occur::Must, Box::new(TermQuery::new(Term::from_field_u64(self.f.file_id, id as u64), IndexRecordOption::Basic)) as Box<dyn Query>)])),
+        }
+    }
+    /// Raw events in the index: of the whole case, or of one evidence file.
+    pub fn event_count(&self, file_id: Option<i64>) -> Result<usize> {
+        Ok(self.reader.searcher().search(&*self.events_query(file_id), &Count)?)
+    }
+    /// Detections in the index.
+    pub fn alert_count(&self) -> Result<usize> {
+        Ok(self.reader.searcher().search(&TermQuery::new(Term::from_field_text(self.f.kind, "alert"), IndexRecordOption::Basic), &Count)?)
+    }
+    /// Take the raw events of one evidence file out again (it is read once more).
+    pub fn delete_events_of(&self, w: &IndexWriter, file_id: i64) -> Result<()> {
+        w.delete_query(self.events_query(Some(file_id)))?;
+        Ok(())
+    }
+    pub fn delete_alerts(&self, w: &IndexWriter) -> Result<()> {
+        w.delete_query(Box::new(TermQuery::new(Term::from_field_text(self.f.kind, "alert"), IndexRecordOption::Basic)))?;
+        Ok(())
+    }
+
     pub fn reload(&self) -> Result<()> {
         self.reader.reload()?;
         *self.data_fields.write() = None;
