@@ -23,8 +23,8 @@ another: closing and restarting the program once and not per browser, raw events
 99 MB). The working set of the program rose to 824 MB and fell back to 110: it also counts pages of the case files that Windows maps in and takes back when it needs the memory. What the program itself
 keeps was measured separately, in 146 of these rounds: between 23 and 39 MB, without growing (`work/check30/mem.cjs`).
 
-**From 2.1.0 to this build.** A case and the settings made with the published 2.1.0 were opened here (`work/check30/upgrade.cjs`): marks with phase, verdict, note and title, an entry added by
-hand, notes on the phase boxes, a saved view, the notes of the case, a tagged process, an escalated alert, the light theme, a saved search and an own phase. All of it is there, also on the
+**From 2.0.1 and 2.1.0 to this build.** A case and the settings made with each of the two published versions were opened here (`work/check30/upgrade.cjs`): marks with phase, verdict, note and title, an entry added by
+hand, notes on the phase boxes (since 2.1), a saved view, the notes of the case, a tagged process, an escalated alert, the light theme, a saved search and an own phase. All of it is there, also on the
 Annotations page and in the export, and every page opens.
 
 **The antivirus.** During this run Windows Defender was active; Kaspersky was registered as switched off, but its web protection still put its scripts into the pages. No answer was blocked and
