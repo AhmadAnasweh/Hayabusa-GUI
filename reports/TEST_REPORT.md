@@ -33,6 +33,9 @@ nothing was put into quarantine, also not with the real attack commands of the s
 **What had to be repeated.** Up to three parts ran at the same time on one hard disk. One test read a mark right after the click, while the disk needed 1.6 s to save it: the test waits for it
 now. Another one waited 20 s in vain for the list of devices while the next part copied its cases (searches that take 7 ms took 2,300 in that minute). Both parts were repeated in full and passed.
 
+**The pictures** of this run are in `reports/screenshots/`, stored with 256 colours to keep the repository small. In a part of them small coloured dots, such as those of the severities in the
+legend, have shifted in hue by that; the program shows them right (`scripts/shrink-screenshots.py` keeps them now).
+
 **What it is about.** The three builds before were never published. For the release the program was to be full of moving pictures, and it was to be checked once more. The
 check read what no test covers and tried every suspicion on the installed third build first; only what went wrong there counts. Then 1,241 random clicks, drags and
 keys on all pages of the release build, in both browsers (`work/check30/monkey.cjs`: no exception, nothing left over after Ctrl+Z), and every new page and all 37 films were looked at.
