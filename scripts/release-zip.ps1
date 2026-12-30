@@ -10,7 +10,7 @@ $out = Join-Path $Root 'work\release'
 $stage = Join-Path $out "stage\$folder"
 if (Test-Path (Join-Path $out 'stage')) { Remove-Item (Join-Path $out 'stage') -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null
-foreach ($f in 'Hayabusa-GUI.exe', 'soc-server.exe', 'README.md', 'SHA256SUMS.txt', 'user-guide.md', 'developer-guide.md', 'architecture.md', 'known-limitations.md') { Copy-Item (Join-Path $dist $f) $stage }
+foreach ($f in 'Hayabusa-GUI.exe', 'soc-server.exe', 'README.md', 'CHANGELOG.md', 'SHA256SUMS.txt', 'user-guide.md', 'developer-guide.md', 'architecture.md', 'known-limitations.md') { Copy-Item (Join-Path $dist $f) $stage }
 foreach ($d in 'licenses', 'rules\packs') { robocopy (Join-Path $dist $d) (Join-Path $stage $d) /E /NFL /NDL /NJH /NJS /NP | Out-Null }
 New-Item -ItemType Directory -Force (Join-Path $stage 'rules\custom') | Out-Null
 Copy-Item (Join-Path $dist 'rules\custom\README.txt') (Join-Path $stage 'rules\custom')

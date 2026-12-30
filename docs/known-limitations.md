@@ -1,4 +1,4 @@
-# Known limitations (v2.0.0, Hayabusa 4.4.0, rules 58f8f145)
+# Known limitations (v2.2.0, Hayabusa 4.4.0, rules 58f8f145)
 
 ## What Hayabusa cannot detect (or detects under different labels)
 
@@ -67,10 +67,10 @@
 
 ## Platform and scale
 
-* Requires the Evergreen WebView2 runtime. PDF export requires Microsoft Edge.
-* The tested data volume is ~133 MB of EVTX (599 files, 47,699 events, 38 s). The design targets more than
-  10 GB (streaming parse, on-disk index, capped queries), but no 10 GB dataset was available in the VM, so
-  that scale is not measured.
+* Needs a current browser (Chrome and Edge are tested). PDF export requires Microsoft Edge.
+* Measured data volumes: 133 MB of EVTX (599 files, 47,699 events) in 38 s; 1.25 GB (204 files, 1.06 million events, 334,000 detections):
+  reading the events took 3.4 minutes from a hard disk; 650,000 detections in one case. The design targets more than 10 GB
+  (streaming parse, on-disk index, capped queries); that scale is not measured.
 * The whole-case summary considers at most 50,000 detections. The graph draws at most the selected number of
   edges, strongest detections first. Timeline markers switch to aggregated squares above 6,000 detections in
   view.
@@ -78,6 +78,8 @@
   Security-Datasets (JSON) and Splunk BOTS (Splunk-indexed) were not usable for that reason.
 * Live collection needs administrator rights. Events written during the `wevtutil` export may be missing
   from the copy.
+* **The very first start** shows nothing while Hayabusa and its 5,000 rule files are unpacked: some seconds on an SSD, up to a minute on a hard disk
+  with an antivirus. The browser opens when that is done; later starts take a second.
 * Hayabusa GUI is not Authenticode-signed, so SmartScreen may warn on first run. Hayabusa's own executable is not
   signed by its publisher either; the tool verifies it by SHA-256.
 * Antivirus may quarantine Hayabusa rule files and case files, because they quote attack strings.
@@ -96,7 +98,8 @@
   are reported on the rules prompt / in `case\rules\soc-tool-rule-sources.json` and are not run.
   Packs shipped (measured on a real 745-file case): mdecrevoisier 275 rules from 335 files (83 files not usable), mbabinski 335 from
   211 files (23 duplicates skipped), joesecurity 200 from 119 files (7 with invalid YAML), tsale 39 (51 duplicates).
-* **Baselines need history.** Hosts with fewer than 6 active days get no volume or first-time baseline. First-time
+* **Baselines need history.** Hosts with fewer than 8 active days are compared hour by hour; with fewer than 12 active hours
+  there is no baseline. First-time
   rules (new contacts, new accounts, rare processes, new services) only fire after each host's learning window (the
   first quarter of its active days, 3–14 days), so activity inside that window is never "new".
 * **"Network logon" is not "SMB".** A type-3 logon can be SMB, RPC, WinRM or RDP with NLA (internet RDP brute force
@@ -104,9 +107,12 @@
   Sysmon 3 / Security 5156. Cases without those events (like the 745-file case measured) show no SMB edges.
 * **Host addresses** come from Sysmon 3 / 5156 local addresses and from evidence folders named after an IP (the
   folder's dominant host). Addresses shared by several hosts are not mapped to any of them.
-* **First visit of a page on a large case** still runs its query (Network topology and Devices about 0.4–0.7 s on
-  Example, more on a spinning disk while the database is not in memory). Later visits come from the page cache.
-  Filter changes (time window, protocols, outcome) are new queries.
+* **First visit of a page on a large case** still runs its query (Network topology and Devices about 0.4–0.7 s on a case of 650,000
+  detections, much more from a hard disk while the database is not in memory). On a hard disk a database of up to 1 GB is read in one go when the
+  case is opened (40,000 detections: 5 seconds together with the first page); a larger one follows in the background, and its first pages take their
+  time. Keep large cases on an SSD. Later visits come from the page cache. Filter
+  changes (time window, protocols, outcome) are new queries. The data pages are answered one after the other, the page opened
+  last first; marks, the timeline, the lists and the settings do not wait for them (2.2).
 * **Indicator search matches whole values and words.** An address, user, host or hash must be typed in full; a
   phrase matches the words in order (`mimikatz.exe` finds `C:\Tools\mimikatz.exe`). Part of a word or hash
   (`DEADBEEF` of a longer hash) is not found; use Search with a wildcard for that. The rules list is built from
@@ -139,8 +145,22 @@
   scan the browser's connection to 127.0.0.1 and may replace an answer that contains detection data (Mimikatz command
   lines, encoded PowerShell) with their own block page (HTTP 499). Hayabusa GUI says so in the header (**⚠ Antivirus
   blocked N answers**), does not repeat the blocked request for five minutes (or until **Try again**), and never disguises
-  the data; the page then shows partial results. The fix is on the antivirus side (trust the program for 127.0.0.1), which
+  the data; the place of the answer says that it was blocked and shows nothing of an earlier one (2.2). In a long list a block of 100 rows
+  is missing when one of them is blocked. The fix is on the antivirus side (trust the program for 127.0.0.1), which
   is the administrator's decision; Hayabusa GUI cannot and does not try to get around it.
+* **Antivirus and rule files.** An antivirus can also refuse to let anybody open single rule files (seen with Kaspersky and two
+  WMI rules). These rules do not run; the case page names them. Everything else runs. Hayabusa GUI does not get around it: allow
+  the files in the antivirus if you want the rules.
+* **The same evidence from another place is new evidence.** A log file is known by its path. Added again from another folder or under another drive
+  letter, its events and detections are in the case twice. For "Analyse again…" give the drive the letter it had.
+* **Analysing more logs into a case** counts correlations again: "6 logons" over more files is another detection than the "4 logons"
+  of the first analysis, and both are listed.
+* **Horizontal, Kill chain and By host** grow with the number of events and scroll sideways; "fit to window" fits the other five
+  templates.
+* **Marks made while an analysis runs** wait for its current step, usually well under a second. A single step on a very large case can take longer than
+  twenty seconds; the mark is then not saved, and a message says so.
+* **Selecting on the detection timeline** goes up to 5,000 single detections; a larger box is handled as "all detections of this
+  period and these hosts".
 * **No drag-and-drop of evidence.** A browser page does not learn where a dropped file lives, and the analysis must
   read the original file in place (read-only, hashed). Paths are typed / pasted or chosen with the built-in browser
   of folders.
@@ -163,8 +183,11 @@
   better choice there.
 * **Filter lists of the Hayabusa Timeline** offer up to 5,000 computers, tactics and rules (most frequent first);
   type any other value in the alert list's search box (`RuleTitle:"…"`).
-* **At most 200,000 detections per marking action** ("Select all", "Mark all results…", marking an Alerts group):
-  narrow the search (a level, a host, a time range) and mark in parts. Undo keeps the previous state of up to 10,000
-  of them.
+* **At most 1,000,000 detections per action** ("Select all", "Mark all results…", marking an Alerts group). With hundreds of thousands a mark
+  takes some seconds, and so does Ctrl+Z, which takes back all of them. The Hayabusa Timeline itself is made for the steps of an attack: Hayabusa GUI
+  asks before it puts more than 2,000 detections on it.
 * **Browser zoom** is supported from 50 % to 200 % (tested). The sidebar collapses to its keys below 1,000 px of
   window width.
+* **The Annotations page lists the newest 1,000** marks and tags, the reports the newest 2,000. The CSV and JSON timelines have the marks of every detection; the
+  Search page finds all of them (`Phase:* or Verdict:* or Note:*`).
+* **The moving pictures** play as long as a hint is open. **Got it** closes it; with the animations of Windows switched off they stand still.

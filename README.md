@@ -8,10 +8,28 @@
    `Hayabusa-GUI.exe`. It opens in your browser and runs on your PC only.
 2. **Analyse**: name the case, choose the folder with the `.evtx` files, start. Hayabusa does the detection.
 3. **Search**: every detection with KQL or Lucene, like Kibana Discover.
-4. **Mark**: right-click a detection, choose its attack phase.
+4. **Mark**: hold the mouse and pull over the detections you want, right-click, **Add to timeline** (with or without an
+   attack phase).
 5. **Look**: drag over the detection timeline to see what happened in that period.
 6. **Build**: the Hayabusa Timeline builds itself from what you marked. Select, move, delete, write notes, pick a template.
 7. **Export**: your timeline for the report, or the full details of every alert.
+
+## See how it works
+
+| [![Read an alert](frontend/public/assets/guide/read-alert.gif)](docs/how-it-works.md#read-an-alert) | [![Search like in Kibana](frontend/public/assets/guide/search.gif)](docs/how-it-works.md#search-like-in-kibana) | [![Look around an alert](frontend/public/assets/guide/pivot.gif)](docs/how-it-works.md#look-around-an-alert) |
+|---|---|---|
+| **Read an alert** | **Search like in Kibana** | **Look around an alert** |
+| [![Put an alert on the timeline](frontend/public/assets/guide/add-to-timeline.gif)](docs/how-it-works.md#put-an-alert-on-the-timeline) | [![Select many alerts at once](frontend/public/assets/guide/select-many.gif)](docs/how-it-works.md#select-many-alerts-at-once) | [![Add something that is not in the logs](frontend/public/assets/guide/custom-event.gif)](docs/how-it-works.md#add-something-that-is-not-in-the-logs) |
+| **Put an alert on the timeline** | **Select many alerts at once** | **Add something that is not in the logs** |
+| [![Arrange the timeline](frontend/public/assets/guide/edit-timeline.gif)](docs/how-it-works.md#arrange-the-timeline) | [![Change how the timeline looks](frontend/public/assets/guide/templates.gif)](docs/how-it-works.md#change-how-the-timeline-looks) | [![Put the timeline into a report](frontend/public/assets/guide/export.gif)](docs/how-it-works.md#put-the-timeline-into-a-report) |
+| **Arrange the timeline** | **Change how the timeline looks** | **Put the timeline into a report** |
+| [![Look at one period](frontend/public/assets/guide/time-range.gif)](docs/how-it-works.md#look-at-one-period) | [![Find out what started what](frontend/public/assets/guide/process-tree.gif)](docs/how-it-works.md#find-out-what-started-what) | [![Read the connections hour by hour](frontend/public/assets/guide/hour-by-hour.gif)](docs/how-it-works.md#read-the-connections-hour-by-hour) |
+| **Look at one period** | **Find out what started what** | **Read the connections hour by hour** |
+
+**[All 37 moving pictures with their steps](docs/how-it-works.md)**. They are in the program, too: on top of every page until you press *Got it*, and with **F1**
+at any time. The case in them is made up.
+
+---
 
 An unofficial investigation front end for [Hayabusa](https://github.com/Yamato-Security/hayabusa) (Yamato
 Security). A single Windows executable for SOC analysts and DFIR investigators: it runs Hayabusa 4.4.0 over EVTX
@@ -38,15 +56,38 @@ computed by this tool and never stored as detections. The tool makes no network 
 threat-intel lookup; only public IP addresses are sent, and API keys are stored encrypted with Windows DPAPI.
 
 * Download: the latest Windows build is on the [Releases page](https://github.com/AhmadAnasweh/Hayabusa-GUI/releases/latest)
-  (unzip, run `Hayabusa-GUI.exe`). Manual with screenshots: <https://ahmad.anasweh.com/#/notes/hayabusa-gui>
+  (unzip, run `Hayabusa-GUI.exe`; it is not signed, so Windows may ask the first time: compare the SHA-256 of the release, then *More info* →
+  *Run anyway*). The very first start unpacks Hayabusa and its 5,000 rules and takes some seconds, up to a minute on a hard disk. Manual with moving pictures: <https://ahmad.anasweh.com/#/notes/hayabusa-gui>
 
 * Build: `powershell -ExecutionPolicy Bypass -File scripts\build.ps1` → `dist\Hayabusa-GUI.exe`
   (portable toolchain: `scripts\env.ps1` uses `toolchain\` in the repository or `..\toolchain`: Rust GNU target,
   WinLibs MinGW, Node; `-SkipBundle` reuses the Hayabusa bundle)
-* Docs: [architecture](docs/architecture.md) · [user guide](docs/user-guide.md) ·
+* Docs: [how it works, in moving pictures](docs/how-it-works.md) · [changelog](CHANGELOG.md) · [architecture](docs/architecture.md) · [user guide](docs/user-guide.md) ·
   [developer guide](docs/developer-guide.md) · [known limitations](docs/known-limitations.md) ·
   [test report](reports/TEST_REPORT.md) · [1.x test report](docs/test-report.md) ·
   [Hayabusa findings](docs/hayabusa-findings.md) · [Defender log](docs/defender-log.md)
+
+## New in 2.2
+
+* **Moving pictures everywhere.** Every page shows on top what can be done there, until you press *Got it*; the start page shows the way from the logs to the
+  report; dialogs and empty pages have *Show me how*; **F1** has all 37 films, beside your work.
+* **An analysis no longer stops at a blocked file.** When an antivirus does not let Hayabusa GUI open a rule file, the rule is
+  left out and named on the case page. Cases in which the events were never read (empty process tree, devices, topology and
+  anomaly pages) say so and are completed with one click, without running Hayabusa again.
+* **No detections is never mistaken for clean logs.** When Hayabusa was stopped before it had finished, every page says that detections are missing, why, and
+  how to complete the case.
+* **Details of an alert start with what happened**: the command, program and user, highlighted; the rule and its files last.
+  **Show in process tree** leads to the process behind it.
+* **Select by pulling** over the rows of every list and over the markers of both detection timelines; right-click, **A** or
+  **+** adds them. **Select all** takes everything, not only what is on the screen. Double-click always shows the details.
+* **↓ and ↑** go through the events of a detection timeline with their details open.
+* **Custom events** on the timeline, marked as added manually in the full export.
+* **What you said about a detection is in every report**: phase, verdict and note, in HTML, PDF, Word, CSV and JSON, and on the Annotations page.
+* **Eleven themes**, among them the Windows 11 ones; **Same as Windows** follows the system.
+* **Half a window** works: no flicker, every button reachable. Any number of windows can be open at once.
+* **A blocked answer says so in its place**, when an antivirus reads the traffic between the browser and this program.
+
+Everything: [CHANGELOG.md](CHANGELOG.md).
 
 ## 2.0: a local web app
 
@@ -80,7 +121,7 @@ links, and the log keeps only method names and timings. Tabs of a previous start
 * **Hayabusa Timeline**: the alert list on the left, a timeline graphic on the right that builds itself from what you
   mark: re-sorts and re-flows (animated) when an earlier event is added, phase boxes ordered by their first event;
   eight templates (vertical, horizontal, boxes, two sides, kill chain, by host, table, story); select many entries with
-  the mouse and delete or move them together, notes on entries and phase boxes, free-text entries, undo / redo;
+  the mouse and delete or move them together, notes on entries and phase boxes, custom events, undo / redo;
   **Copy image** (PNG at 2x, pastes into Word) and two export versions: **My timeline** (times, phases, notes) and
   **Full details** (plus everything about every alert) as Word, HTML, CSV, Markdown, PNG, SVG; redaction of hosts,
   IPs and users.
@@ -89,7 +130,7 @@ links, and the log keeps only method names and timings. Tabs of a previous start
   MitreTactics that are never applied without your click; undo / redo (Ctrl+Z / Ctrl+Y).
 * **Detection timeline** (rebuilt): drag selects a time range (also inside the current one), edges resize, the top
   band moves it, presets and start / end inputs, every host lane reachable, tooltips that stay on screen; the
-  detections of the selected range are listed below it.
+  detections of the selected range are listed below it, and ↓ / ↑ go through their details one by one.
 * **Open in new window** on any page or panel; all windows stay in sync and remember their size and position.
 * **Import Hayabusa results** (Cases page): csv-timeline or json-timeline output of any profile as a new case.
 

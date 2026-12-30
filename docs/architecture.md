@@ -24,12 +24,13 @@ soc-core
   ingest     enumerate .evtx → SHA-256 (read-only) → run Hayabusa ║ parse records → index → post-process
   hayabusa   verified binary (SHA-256 pinned), per-case rule set, dfir-timeline -t jsonl, verbatim load
   extract    field mapping by event ID → entities, edges, key events, processes, network connections
-  store      SQLite case database (alerts, entities, edges, links, processes, annotations, offsets)
+  store      SQLite case database (alerts, entities, edges, links, processes, annotations, offsets). Two connections: `db`
+             for the data pages (one query at a time), `own` for marks, timeline and settings, which never wait
   search     Tantivy index of raw events (the "Raw events" data view)
   discover   Tantivy "detections index" of every Hayabusa detection: KQL / Lucene (kql.rs), virtual scrolling,
              histogram, field statistics, autocomplete values, surrounding events, CSV / JSONL export
-  inv        the investigation: marks (phase, verdict, note, on-timeline, label, pin, tie, group), free-text
-             timeline entries, exact undo, JSON export / import
+  inv        the investigation: marks (phase, verdict, note, on-timeline, label, pin, tie, group), custom
+             (manual) events, exact undo, JSON export / import
   uistate    the global store on disk: global settings (ui-state.json), per-case state (case DB), defaults
   import     Hayabusa CSV / JSON / JSONL results (any profile) as a case
   links      alert↔event ties, process ancestry, correlation candidates, analyst-view links, clock skew
@@ -49,11 +50,14 @@ soc-core
 ### Ingest pipeline
 
 1. **Enumerate and hash.** Folders are searched recursively for `.evtx`. Every file is opened with
-   `File::open` (read-only) and hashed (SHA-256) before anything else touches it.
+   `File::open` (read-only) and hashed (SHA-256) before anything else touches it. A file that cannot be opened (an antivirus, another
+   program) is left out and recorded with the reason; only when none can be opened the analysis ends.
 2. **Rule set.** The pinned rules (hayabusa-rules `58f8f145…`) plus soc-tool's correlation rules, custom
    Sigma folders and IOC-generated rules are copied into `case/rules/` and every rule file is hashed. One
    configuration change is applied to the copy: `generate: true` on correlation rules, so the detections
    that make up a correlation are emitted by Hayabusa itself (listed in `case/rules/soc-tool-modified-rules.txt`).
+   A rule file that cannot be read or written is tried again for a moment (`hayabusa::Retry`), then left out and listed in
+   `case/rules/soc-tool-blocked-rules.txt` and `case.json` (`hayabusa.blocked_rules`).
 3. **Hayabusa** (`dfir-timeline -t jsonl -w -O -b -A -m <level> -p soc-tool`) runs as a subprocess,
    once per input root, while the tool parses records with the **same EVTX parser revision Hayabusa
    uses** (hayabusa-evtx `152eb1b`). The UI stays responsive; progress is polled.
@@ -63,7 +67,35 @@ soc-core
 5. **Post-processing:** detection-backed edges, process ancestry (Sysmon GUIDs; 4688 by PID+time),
    correlation candidates, analyst-view links and clock-skew estimates, then the `conns` table.
 6. **Baseline rules** over `conns`, `key_events`, `processes` and `alerts` (robust median/MAD per host-day,
-   learning windows for first-time rules). Results go to `anomalies`, never to `alerts`.
+   learning windows for first-time rules). A host with fewer than 8 active days is compared hour by hour (`anomaly::Clock`; at least 12
+   active hours). Results go to `anomalies`, never to `alerts`; old findings are replaced in one transaction, one calculation at a
+   time (`Case.anomaly_lock`). `anomaly_summary.version` tells an older case that its findings are out of date: they are calculated
+   again in the background when it is opened.
+
+### What is in the case, and the repair
+
+`files.state` says whether the raw events of a log file are in the case: `pending` (recorded, not read), `done` (its events are in the
+database **and** the index is committed), `failed` (with `files.error`), or nothing in cases of older versions, where the index is
+counted instead (`KnownFile::complete`). Only a `done` file with the same SHA-256 is skipped by the next analysis. Up to 2.1 a
+recorded file counted as read, so an analysis that had stopped early was never made up for.
+
+`ingest::health` turns this into the numbers the UI shows (`status.case.health`: files, unread, missing, failed, unfinished, blocked rules, last
+error). `ingest.start {events_only: true}` (`soc-server ingest --events-only`) is the repair: it checks the SHA-256 of every unread file, reads
+its events, ties the detections to them (`relink_alerts`), then runs links, connections and baseline rules. Hayabusa does not run, and
+detections, marks and the timeline are not touched. `meta.finish_pending` is set between reading and the last steps, so a program that is
+closed in between finishes them the next time.
+
+**No detections is not "nothing found".** `meta.detections_pending` holds a reason from the start of an analysis until every detection of Hayabusa is
+loaded; it becomes `0` only when Hayabusa ended with code 0. Whatever ends the run before (the program is closed, Hayabusa is stopped or
+gives up), `health.no_detections` says so above every page and offers to analyse the evidence again; `events_only` does not clear it. Cases of
+older versions do not have the entry: there it is a case with evidence files, without a detection, in which Hayabusa never ran to its end.
+
+**A second analysis of the same evidence** adds nothing twice. A detection is known by file, record, time, rule and computer; a
+correlation has no record and is known by title, time, computer and values (`detection_key`), because Hayabusa gives the rule behind a
+correlation a new random ID in every run. `hayabusa_runs.duplicates` keeps the count, and `verify.parity` takes it into account.
+
+**One process, two records.** Sysmon 1 and Security 4688 of the same start (host, PID, image, within 3 seconds) are paired in
+`links::pair_processes` (`processes.twin`); the process tree and the details show them as one.
 
 ### Rule sources
 
@@ -97,6 +129,92 @@ repeat inside merged files (EVTX-ATTACK-SAMPLES contains such files). Those reco
 `verify.event_links` checks that every alert resolves to an event with the same record ID, the same
 microsecond timestamp and the same event ID.
 
+### Live updates
+
+Every change is published on the event bus (`events.rs`) with a running number and streamed to the browser (`GET /api/_events`, read with
+`fetch`). Two things are easy to get wrong here:
+
+* **One stream per browser, not per window.** A browser keeps only six connections to one address open, and a stream occupies one for good:
+  with one per window, the sixth window left every page at "loading". The window that holds the Web Lock `hg-events` has the stream and
+  passes the events on (BroadcastChannel); when it closes, the next one takes over (`api.ts::connectEvents`).
+* **Nothing may be missed.** A window connects first and loads its state afterwards; what arrives before is kept. `ui.get` carries the number of
+  the last change it contains, and every (re)connection starts with a `hello` that carries the current number: a window that knows less
+  loads its state again (`state.svelte.ts::resync`). The keep-alive comes after 1.1 and 2.2 seconds, then every 15: programs that inspect web
+  traffic pass the beginning of an answer on only when more follows about a second later.
+
+* **A change belongs to a case.** Every change names the case it was made in (`_case`, added by `api.ts::signed`), and `api.rs::dispatch` refuses it when
+  that is no longer the open one: another window may have opened another case in the meantime, and alert 17 is another alert there. The page on
+  the screen starts afresh with the case (`onCaseChanged`), so that no row of the case before is left to be marked.
+* **Changes keep their order.** They are sent one after the other (`inOrder`), and an undo waits for the change it was pressed for (`step`): a mark can
+  take seconds while an analysis writes, and Ctrl+Z took back the one before it.
+
+### Who waits for whom
+
+A case has two SQLite connections. `Case.db` serves the data pages, one query at a time. `Case.own` serves the analyst's work: marks, the
+timeline, view settings, and the marks every search needs (`AppState::marks_for`). An analysis writes on connections of its own. In the browser
+the big queries (`api.ts::HEAVY`) are sent two at a time, the page opened last first, so that they never take up all six connections.
+
+**Several writers.** Every change starts with `store::begin` (`BEGIN IMMEDIATE`). SQLite refuses a transaction that has read and asks for the write lock
+later when another connection wrote in between, at once and whatever the timeout: a mark made while the links were built ended the whole
+analysis with "database is locked". Long work gives the lock back every few seconds and lets the analyst's changes go first
+(`Case::give_way`): loading 334,000 detections in one transaction would refuse every mark made meanwhile. Files are read before a change is opened, not
+inside it. And `Case.own` never folds SQLite's journal back (`tidy_journal` does it in the background): by default the next commit pays for it, which
+after an analysis meant seven seconds for one mark on a hard disk.
+
+**Answers out of order.** With the page opened last served first, and questions asked again on every zoom or filter, the answer to an older question
+often arrives after the newer one. Every loader counts its questions (`const my = ++seq`) and drops an answer that is not the latest; the timeline
+compares the revision of the investigation.
+
+**The same question again** (something changed in another window, `app.dataVersion`) leaves a page as it is: the lists keep their place and the row
+clicked last, the detection timeline its zoom, the graphs their layout. Only another question starts at the top.
+
+**An older case** gets its baseline findings brought up to date after it has been read into Windows' file cache (`Case::after_warm_up`). Started at once
+this fought the first page for a hard disk: 22 instead of 14 seconds for its first timeline.
+
+### Settings on disk
+
+`uistate.rs` keeps the last known state in memory and reads `ui-state.json` again only when another program changed it. A file that cannot be
+read for a second is an error, never "no settings"; a damaged one is copied to `ui-state.damaged.json`. Changes are one step under a lock, written
+to a temporary file of their own and renamed. The browser never sends back factory settings it fell back to, and sends a change that
+could not be saved again later.
+
+### Selecting hundreds of thousands
+
+"Select all" selects every result of the search behind a list (`discover.ids`), up to a million. That is why `shared.selection` and `inv.marks` are plain
+values (`$state.raw`) that are always replaced and never changed in place: with a reactive wrapper around each of 200,000 ids every click stopped the page for a
+third of a second and every movement of the mouse over the chart for 0.15 s; now 334,000 are selected in 0.03 s. Every list and
+chart uses the one set `selected()`. `inv.mark` takes as many (`inv::MAX_IDS`) and returns the state of each one before the change, so that one Ctrl+Z
+takes all of it back.
+
+### The keys of a detection timeline
+
+The list below the chart decides what is next. `RangeList` listens on the window: with details open, ↓ and ↑ move through its rows and open them,
+unless `forPage` says that the key belongs somewhere else (a text field, a menu, or the details once the mouse was pressed in them). A detection that was
+opened on the chart is looked up with `discover.place` (its row in the list). While a key is held down only the mark moves; the details are read where it stops.
+`DetailDrawer` keeps the detail before on the screen until the next one is there (at most 0.2 s), so that stepping does not flicker.
+
+### The web UI
+
+| Where | What |
+|---|---|
+| `lib/state.svelte.ts` | the one store: `prefs` (global), `shared` (per case), `inv` (marks), `app` (this window); sync, undo, navigation, start-up |
+| `lib/api.ts` | every request: token, page cache, big queries in turn, blocked answers, the event stream |
+| `lib/marking.ts` | the right-click menu of a detection, the menus for many, **A** / **Shift+A**, the small note |
+| `lib/pull.svelte.ts` | selecting in every list: by pulling, a stretch with Shift, and `selectAllOf` (every id of the search behind the list) |
+| `lib/keys.ts` | keys on any keyboard layout; `forPage`: whether a key is meant for the list or chart of the page, or for the details, a menu, a text field |
+| `lib/keydata.ts` | which fields of an event say what happened (`KeyData`, `KeyLine`, the lists) |
+| `lib/timeline.ts`, `lib/report.ts` | the timeline templates as pure layout, and the two export versions |
+| `lib/themes.ts` | the themes as sets of CSS variables; components use only the variables |
+| `lib/guides.ts` | the 37 guides of the help, their topics and the pages they belong to; also the source of `docs/how-it-works.md` |
+| `views/*` | one file per page; `components/Page.svelte` keeps a page mounted (hidden) after its first visit |
+| `components/NoAnswer.svelte` | stands where an answer did not come; a page clears what belonged to another question |
+| `components/EventsNotice.svelte` | the yellow bar of a case without its detections, or whose events were not read |
+| `components/PageHint.svelte`, `StartWay.svelte`, `Guide.svelte`, `HowTo.svelte` | the moving pictures: on top of each page until it is closed there, on the start page, in the help card and its gallery, in dialogs |
+| `components/Preparing.svelte` | in the place of a list whose first answer is still on its way (the index of a case is built the first time it is opened) |
+
+What the analyst says about a **detection** (phase, verdict, note, place on the timeline) is in `inv_marks`; tags and notes on **events, entities, links and
+processes** are in `annotations`. Whoever lists or exports "annotations" has to read both: `inv::annotations` does.
+
 ## Technology choices
 
 | Area | Choice | Why | Alternatives considered |
@@ -114,7 +232,8 @@ microsecond timestamp and the same event ID.
 | PDF | Microsoft Edge headless print of the HTML report | Same content and styling as the HTML report, no PDF library | WebView2 PrintToPdf (desktop only), a Rust PDF layout crate |
 | DOCX | docx-rs | Pure Rust | — |
 
-Bundle sizes: frontend JS 0.77 MB (0.24 MB gzip); Hayabusa GUI 35 MB including the 16 MB Hayabusa bundle.
+Sizes: frontend JS 0.72 MB (0.24 MB gzip) plus 0.56 MB for the graph library, loaded when a graph is drawn; Hayabusa GUI 41 MB, of it
+11 MB the Hayabusa bundle and 9 MB the moving pictures of the help.
 
 ## Scale
 
@@ -125,9 +244,8 @@ Bundle sizes: frontend JS 0.77 MB (0.24 MB gzip); Hayabusa GUI 35 MB including t
   processes, network connections, edges). For >10 GB of EVTX, plan on roughly 0.5–1× the EVTX size for the
   case folder.
 * Views query on demand and cap results (graph edges, timeline markers fall back to bins, summary sentences).
-* **Page cache (frontend).** Pages are rebuilt when opened and the backend answers one request at a time (one
-  shared SQLite connection), so switching quickly between pages used to queue the same large queries behind each
-  other. The frontend keeps the last 64 answers keyed by case folder, data version, method and parameters, shows
+* **Page cache (frontend).** The data pages are answered one at a time (see *Who waits for whom*), so switching quickly between
+  pages used to queue the same large queries behind each other. The frontend keeps the last 64 answers keyed by case folder, data version, method and parameters, shows
   them at once, and joins an identical request that is already on its way. Any call that is not on the read-only
   list (`api.ts`) clears the cache; the data version changes when a case is opened, an analysis finishes, offsets
   or annotations change. While an analysis runs nothing is cached.

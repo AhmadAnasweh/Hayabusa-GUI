@@ -5,6 +5,8 @@ graph, a process tree, a Kibana-style search and an attack summary. Hayabusa is 
 alert in the tool is a Hayabusa detection, shown with its Sigma rule, rule ID and version, matched fields,
 severity and ATT&CK mapping.
 
+**In a hurry?** [How it works, in moving pictures](how-it-works.md) shows every task in a few seconds.
+
 ## Requirements
 
 * Windows 10 or 11, x64.
@@ -14,23 +16,28 @@ severity and ATT&CK mapping.
 * No installer. Copy Hayabusa GUI anywhere and run it. It makes no network connection unless you start a
   threat-intelligence lookup (see *Threat intel*).
 
-**Antivirus.** Hayabusa's rules and its output quote real attack strings (Mimikatz command lines, PowerShell
-droppers). Microsoft Defender may quarantine files in the case folder or in
-`%LOCALAPPDATA%\soc-tool\hayabusa-…`. On an analysis workstation, keep cases in a folder excluded from
-real-time scanning, as your organisation's policy allows. Antivirus products that scan web traffic (for example
-Kaspersky's web protection) also inspect the browser's connection to Hayabusa GUI on this computer and may block
-answers that contain detection data: the header then shows **⚠ Antivirus blocked N answers**. Hayabusa GUI does not send
-a blocked request again for five minutes, so the same page does not raise the same alert over and over; click the
-message and **Try again** when the antivirus lets it through. It never disguises the data: evidence of an attack looks
-like an attack, and an antivirus is right to notice it. What helps, from the least to the most: turn off the antivirus
-product's *notifications* for these events (protection stays on); let the vendor check the program as a false
-positive; mark `Hayabusa-GUI.exe` as trusted for traffic to 127.0.0.1 only; keep cases in a folder that is not scanned;
-or work in an analysis virtual machine, which is the usual practice in incident response.
+## With an antivirus
+
+Hayabusa's rules and its output quote real attack strings (Mimikatz command lines, PowerShell droppers), and evidence of an
+attack looks like an attack. An antivirus is right to notice that. Hayabusa GUI never disguises its data and never gets around a
+block; it tells you what is missing. An antivirus can step in at three places:
+
+| What it does | What you see | What helps |
+|---|---|---|
+| does not let anybody open single **rule files** (`%LOCALAPPDATA%\soc-tool\hayabusa-…`) | the case page: **What could not be read**, "2 of 5,000 detection rules did not run". All other rules ran | allow these files in the antivirus, then analyse again |
+| holds or quarantines **log files** or files of the case | the case page names each file with the reason; the rest is analysed | keep cases and evidence in a folder that is not scanned in real time, as your organisation's policy allows |
+| reads **web traffic**, also between your browser and Hayabusa GUI on this computer, and replaces an answer (seen with Kaspersky) | a yellow message in the place of the answer, "Your antivirus blocked this answer", and **⚠ Antivirus blocked N answers** in the header | **Try again** when the antivirus is paused, or mark `Hayabusa-GUI.exe` as trusted for traffic to 127.0.0.1 |
+
+A blocked answer changes nothing in the case. Nothing of an earlier answer is left standing in its place, and a timeline that cannot be
+drawn is still saved. Hayabusa GUI does not ask for the same answer again for five minutes, so that the antivirus does not raise the same
+alert over and over; **Try again** asks at once. An analysis virtual machine avoids all of this and is the usual practice in incident
+response.
 
 ## Start
 
 1. Run **Hayabusa GUI** (double-click `Hayabusa-GUI.exe`). It starts in the background and opens your browser on
-   `http://127.0.0.1:<port>`, signed in. A six-step guide appears the first time. Starting it again opens another
+   `http://127.0.0.1:<port>`, signed in. **The very first start takes longer**, with nothing to see: Hayabusa and its 5,000
+   rules are unpacked once (some seconds on an SSD, up to a minute on a hard disk). A short tour with moving pictures appears the first time. Starting it again opens another
    signed-in tab; its icon in the notification area opens one too (right-click it to quit).
 2. **Case** page → **New case**:
    1. **Case name**, for example `Example incident`. The case folder is named after it (`Example incident.case`;
@@ -48,7 +55,7 @@ or work in an analysis virtual machine, which is the usual practice in incident 
    
    **Create case** creates the empty case (add evidence on the next screen); with evidence chosen the button is
    **Create case and analyse…** and goes straight on to the rules prompt and the analysis.
-   Or **Open case folder…** to reopen an existing one. Nothing is re-parsed when you reopen.
+   Or **Open case folder…** to reopen an existing one. Nothing is read again when you reopen it.
 3. **Add evidence**, in any combination:
    * **Add folder…**: every `.evtx` in it and its subfolders.
    * **Add .evtx files…**: individual files.
@@ -67,6 +74,8 @@ or work in an analysis virtual machine, which is the usual practice in incident 
 5. **Start analysis.** Files are hashed (SHA-256), Hayabusa runs, and raw events are indexed in parallel.
    The progress bar shows files, bytes, events and detections. You can keep using the tool.
 
+![Analyse event logs](../frontend/public/assets/guide/new-case.gif)
+
 Original EVTX files are only ever opened for reading.
 
 **Already ran Hayabusa?** **Import Hayabusa results** on the Cases page loads its `csv-timeline` or `json-timeline`
@@ -75,9 +84,36 @@ Search, marking and the Hayabusa Timeline work on it; pages that need the raw EV
 stay empty. Broken or truncated lines are skipped and listed with their line numbers; duplicate lines are kept (the case
 mirrors the file) and counted.
 
+![Open results of Hayabusa you already have](../frontend/public/assets/guide/import.gif)
+
 **Quit** (header, or the icon's menu) closes the case cleanly and stops Hayabusa GUI; your marks, timeline and view
 settings are kept and come back on the next start. Closing the last browser tab leaves it running for 30 minutes, then
 it ends by itself.
+
+**Lost?** Every page has a hint on top with a short moving picture of what can be done there and its steps. **Got it** closes it on that page for good, *not on
+any page* closes all of them; **⚙ Settings** brings them back. Press **F1**, **? Help** at the top or **Show me how** in the sidebar at any time: a card opens beside
+your work with the picture for the page you are on, and stays open while you follow it (⇆ puts it on the other side, ⤢ makes it larger). **‹ All** lists all 37, by what
+they are about, with a search ("What do you want to do?"); made larger, the list is a gallery. Dialogs and empty pages have **Show me how**, too. The pictures are
+part of the program; nothing is loaded from the internet. With the animations of Windows switched off, the pictures on the pages stand still.
+
+When the bar is full, **Open the alerts** leads to the first page to look at.
+
+**When something could not be read.** The case page says so under **What could not be read**: log files that are damaged or that
+something on the computer (an antivirus, another program) holds, and rule files that it did not let Hayabusa GUI open. The
+analysis goes on without them. Once a log file is free, analyse its folder again: what is in the case already is not read twice,
+and no detection is listed twice.
+
+**"The events behind these detections were never read".** An analysis that stopped too early (up to version 2.1 one blocked rule file was
+enough) left the detections without their events: the process tree, devices, network topology, anomaly dashboard and raw events are
+empty, and the details of an alert cannot find its event. A yellow bar above every page says so. **Read the events now** reads them:
+Hayabusa does not run again, and marks and the timeline stay. The evidence must still be where it was, unchanged (its SHA-256 is
+checked). A million events take a few minutes.
+
+**"This case has no detections, and that does not mean that the logs are clean".** The analysis, or Hayabusa itself, was stopped before
+Hayabusa had finished: the program was closed, an antivirus ended `hayabusa.exe`, the memory ran out. The bar gives the reason, also when only a
+part of the detections is there (*Detections are missing in this case*). Reading the events would not help, Hayabusa has to run again:
+**Analyse again…** starts the analysis of the same evidence, with the choice of rules as always. What is in the case already stays, and nothing is
+listed twice. The bar goes away when Hayabusa has run to its end.
 
 ## One store, many windows
 
@@ -85,6 +121,8 @@ There is one state for the whole application, kept by Hayabusa GUI itself: the t
 filters, the selection, your marks and notes, the timeline and every page's settings. Change the time range on the
 Detection timeline and every page shows that range; mark a detection on the Search page and the Hayabusa Timeline,
 the Alerts page and every other window show it at once.
+
+![Work with several windows](../frontend/public/assets/guide/windows.gif)
 
 * The left sidebar is the navigation; each page keeps its scroll position and detail panel while you visit others.
 * **⧉** in the header (or **Ctrl+click** / middle click a page in the sidebar) opens the page in its **own browser
@@ -101,23 +139,51 @@ the Alerts page and every other window show it at once.
 Every page fits the window: long lists (alerts, results, events, the process tree) scroll inside their own box,
 and the page itself does not grow past the window.
 
+**In half a window** (or on a small screen) the sidebar shows only its pictures (point at one for its name), what does not fit into the
+header is behind **⋯**, and the details of an alert lie over the page instead of beside it (**Esc** or **✕** closes them). Below about 860 pixels
+the two halves of the Hayabusa Timeline stand one above the other.
+
+On a large case the page you opened last is calculated first. Marks, the timeline, the lists and the settings never wait for the others.
+
 ## Marking detections (every page)
 
 Right-click a detection anywhere (Search results, Alerts, Attack summary, the Detection timeline, the Hayabusa
 Timeline and its alert list, Indicator search …). With several detections selected (Ctrl+click, Shift+click, or
-**Select all … results** on the Search page) the menu acts on all of them.
+**Select all**) the menu acts on all of them.
 
+![Put an alert on the timeline](../frontend/public/assets/guide/add-to-timeline.gif)
+
+* **Add to timeline** puts it on the Hayabusa Timeline as it is, without a phase. **Remove from timeline** takes it off.
 * **Suggested from MitreTactics**: up to three phases that match the detection's tactics. Nothing is applied until you
   click one.
-* **Mark as phase**: Initial Access, Execution, Persistence, Privilege Escalation, Defense Evasion, Credential
+* **Add to timeline with a phase** (**Change phase** when it is on the timeline already): Initial Access, Execution, Persistence, Privilege Escalation, Defense Evasion, Credential
   Access, Discovery, Lateral Movement, Collection, C2, Exfiltration, Impact, Post-Exploitation, or **Custom phase…**.
-  Each phase has a colour (change them in **⚙ Settings**). Marking a phase also places the detection on the Hayabusa
-  Timeline; clearing the phase takes it off again (unless you added it to the timeline yourself).
-* **Verdict**: Malicious, Suspicious, Benign, False positive.
-* **Add to timeline** / **Remove from timeline**, **Add note…**.
+  Each phase has a colour (change them in **⚙ Settings**). Clearing the phase takes the detection off the timeline again
+  (unless you added it to the timeline yourself).
+* **Verdict**: Malicious, Suspicious, Benign, False positive. **Add note…**.
 * **Pivot**: the same computer, the same user, ±5 minutes around it (all hosts, or the same computer), the same rule,
   all on the Search page. **Surrounding events**: the detections just before and after it.
 * **Open details**, **Copy** (rule title, computer, the detection as JSON).
+
+**Select many at once: hold the mouse button and pull over the rows.** This works in the alert list of the Hayabusa Timeline,
+in the lists below the detection timelines and on the Search page (there, inside one row the mouse still selects text). On the detection
+timelines themselves pull a box over the markers with **Ctrl** held (see *Detection timeline*). The
+list scrolls on when you reach its edge. Ctrl+pull adds to the selection, Esc during a pull puts the old one back. Then right-click one
+of them: the menu acts on all.
+
+![Select many alerts at once](../frontend/public/assets/guide/select-many.gif)
+
+**Select all** (Ctrl+A) takes the whole list, also everything further down that was never on the screen. On the Search page the box in the
+header of the table and **Select all … results** do the same for every result of the search; pressed once more, the box lets go of all. When more than
+2,000 detections would go onto the timeline, Hayabusa GUI asks first: it is made for the steps of an attack.
+
+**On the Search page nothing stays selected** once something was put on the timeline, whichever way, and an event that you only clicked on another page
+does not count as selected there. In the lists of the timelines the
+selection stays, because the next step there is often a phase or a note for the same detections (**Esc** clears it).
+
+**Without the menu**: point at a detection and press **A** (add to the timeline) or **Shift+A** (choose a phase), on any
+keyboard layout. Or press the small **+** at the end of a row (right-click it for the phases; ◆ means it is on the timeline).
+A very small note at the bottom of the window says what was added, with **Undo**.
 
 **Antivirus detections** (Microsoft Defender events) show the exact **threat name**, for example
 `Exploit:Script/IISNemes.A!gen`, next to the rule title in every list, in the details panel and on the Hayabusa Timeline.
@@ -134,6 +200,8 @@ The keyboard shortcut is shown in brackets.
 
 Pressing **Start analysis** always asks which rules run besides Hayabusa's built-in set:
 
+![Use your own Sigma rules](../frontend/public/assets/guide/own-rules.gif)
+
 * **Your own Sigma rules**: answer *Yes* and add folders. Files in `rules\custom` next to the executable are
   offered automatically. Plain SigmaHQ-style rules (`logsource: category: process_creation`, `service: security`, …)
   are converted for Sysmon and for built-in Windows logs (Security 4688/5156/4657 …) exactly like the bundled rules;
@@ -148,12 +216,16 @@ YARA does not apply to EVTX (it matches bytes in files and memory); Sigma is the
 
 A SIEM-style channel. One card per rule and host: severity, what was detected, the host, the EVTX file(s), first
 and last time, and **which rule caught it** (your rules, a pack, an IOC list, a baseline rule, or Hayabusa
-high/critical). Expand a card for its events; mark it Acknowledged, Escalated or False positive. High/critical
+high/critical). The command line, program, user or address of the newest event stands on the card. Expand a card for its events; mark it Acknowledged, Escalated or False positive. High/critical
 groups from your rules, packs and baselines are announced at the top.
+
+![Read an alert](../frontend/public/assets/guide/read-alert.gif)
+
+![Work through the alerts](../frontend/public/assets/guide/triage.gif)
 
 ### Custom Sigma timeline [7]
 
-The timeline of detections from your rules, packs and IOC lists only (the Hayabusa timeline [4] shows the
+The timeline of detections from your rules, packs and IOC lists only (the Detection timeline [6] shows the
 built-in rules).
 
 ### Devices [8]
@@ -163,10 +235,14 @@ are arcs coloured by protocol, a computer's screen shows its most serious findin
 page: KPIs, activity per day, alerts, Hayabusa and custom timelines, inbound/outbound connections (each opens the
 *when and what* panel), anomalies, accounts and evidence files.
 
+![See the computers and who talked to whom](../frontend/public/assets/guide/devices.gif)
+
 ### Network topology [9]
 
 Four drawings of the same endpoint connections, all with protocol filters, outcome filter, detection filter, a time
 window and grouping of internet sources (any address with a successful logon is always drawn on its own):
+
+![Read the connections hour by hour](../frontend/public/assets/guide/hour-by-hour.gif)
 
 * **Zones**: internet left, case endpoints centre, internal subnets and other hosts right.
 * **Attack flow**: left to right by first contact: internet sources → entry hosts → hosts reached from them.
@@ -199,6 +275,8 @@ connection panel: protocols, successful/failed, first/last seen, events per day,
 Type an IP address, user, file name, hash, host name or any text (**Auto** works out which; the list next to the
 field forces a type). The page shows where it appears in the case:
 
+![Follow an address, a user or a file](../frontend/public/assets/guide/indicator.gif)
+
 * **Map**: the value in the centre and every case host around it. Hosts where it appears are lit (screen colour
   = highest detection among those mentions) on the inner ring, with the number of events and detections on the
   line; the other case hosts stay dimmed on the outer ring. Hover a host for its role, click it to narrow every
@@ -226,12 +304,18 @@ Search page.
 ### Anomaly dashboard [Y]
 
 Built-in baseline rules compare each host, account and host pair with its own history (robust median/MAD per day;
-first-time rules use a learning window of the first quarter of each host's active days). The dashboard shows each
+first-time rules use a learning window of the first quarter of each host's active days). A host whose logs cover fewer than
+8 days is compared hour by hour instead, and its chart says so; below 12 active hours there is nothing to compare with. The
+dashboard shows each
 rule's findings, per-host daily volume charts with the median and threshold, and the list of findings with the
 numbers that triggered them. These are statistics, not Hayabusa detections.
 
+![Find what is unusual](../frontend/public/assets/guide/anomaly.gif)
+
 ### Attack summary [3]
 For the selected time range (or the whole case):
+![See the whole attack on one page](../frontend/public/assets/guide/summary.gif)
+
 * **Cards**: event and detection counts by severity, top detections, top hosts, top users, top source IPs,
   lateral-movement detections and analyst-view links. Click any row to open the matching detections.
 * **What happened**: dated sentences built from templates and real event fields, for example
@@ -242,10 +326,15 @@ For the selected time range (or the whole case):
 ### Hayabusa Timeline [5]
 
 The attack timeline of your investigation, for the report. **Left half**: every detection in the time range (all
-levels), filterable by level, computer, tactic and rule, with a search box (KQL); double-click a row or drag it onto
-the graphic to add it; right-click for the marking menu. **Right half**: the timeline graphic, built from what is
+levels), filterable by level, computer, tactic and rule, with a search box (KQL). **Double-click** a row for its details.
+**Add** with a right-click, **A**, the **+** of the row, or by pulling rows over to the graphic; many at once as described
+under *Marking detections*. **Right half**: the timeline graphic, built from what is
 marked or added. It arranges itself: an earlier event marked later moves to its place, the time span grows, phase
 boxes re-order by their first event, and every change animates. You never sort anything by hand.
+
+![Arrange the timeline](../frontend/public/assets/guide/edit-timeline.gif)
+
+![Change how the timeline looks](../frontend/public/assets/guide/templates.gif)
 
 * **Templates** (the row of small pictures): **Vertical** (dots on a line, time on the left, label on the right),
   **Horizontal** (cards above and below a line), **Boxes** (one box per phase, in the order they happened), **Two
@@ -255,7 +344,7 @@ boxes re-order by their first event, and every change animates. You never sort a
 * **Select several entries**: hold the mouse on an empty place and pull a box over them, or hold Shift (or switch on
   **⬚ Select**) to start anywhere, also on an entry. Ctrl+click adds or takes away one, Shift+click selects up to there,
   Ctrl+A selects all. The bar at the bottom, the right-click menu and the keys act on all of them:
-  **Delete** takes them off the timeline (free-text entries are deleted), **Phase ▾** moves them to a phase, **Note…**
+  **Delete** takes them off the timeline (custom events are deleted), **Phase ▾** moves them to a phase, **Note…**
   writes a note, **↑ ↓** (Alt+↑ / Alt+↓) moves them one place earlier or later.
 * **Move**: drag an entry, or one of the selected ones to move them all together. In Boxes and Kill chain, dropping them
   on another phase changes their phase. Elsewhere they are **pinned** where you drop them (they keep that place instead
@@ -264,10 +353,15 @@ boxes re-order by their first event, and every change animates. You never sort a
 * **Ctrl+Z / Ctrl+Y** undo and redo every change, each as one step, on any keyboard layout.
 * **Notes**: right-click → **Add note…** on an entry; in Boxes and Kill chain also on a phase box (click its header, then
   **Note…**, or double-click it). Line breaks are kept.
-* **Entries**: right-click to rename (label), change the phase or verdict, edit a free-text entry's time and host, open
-  the evidence (rule, raw event, Hayabusa's line) or the surrounding events. Double-click to rename. **+ Entry** adds a
-  free-text entry (phishing mail received, user interview …) with or without a time. **group repeats** collapses
-  repeated detections (same rule, host and phase in a row) into one entry.
+* **Custom events**: **+ Custom event** (or **C**) adds something the logs do not hold: a phishing mail, a call, an entry of
+  the firewall. What happened and when; computer, user, command, address, severity, phase, a note and where it is known from
+  are optional. Also from a right-click on an empty place, or on a detection timeline at the time under the mouse. It takes
+  its place in time and carries **✎ Custom event** (**mark custom events** switches that off on the picture). The
+  full-details export always says that it was added manually and is not from the log files. Double-click it to edit it.
+* **Entries**: double-click for the details; right-click to rename (F2), change the phase or verdict, open the evidence or
+  the surrounding events. **group repeats** collapses repeated detections (same rule, host and phase in a row) into one entry.
+* **fit to window** draws the timeline in the width of its panel, also in half a window. Copied and exported pictures keep the
+  **image width** you set. In a narrow panel the settings fold away behind **Options ▾**.
 * **Reset** empties the whole timeline after a short question. The detections keep their phases, verdicts and notes unless
   you tick *also clear*. Ctrl+Z brings everything back.
 * **☀ / ☾** at the top right: the colours of the timeline picture; one press switches, the next switches back.
@@ -277,7 +371,8 @@ boxes re-order by their first event, and every change animates. You never sort a
     PNG, SVG, Markdown.
   * **Full details**: the same timeline and notes, then everything about every alert: rule, threat name, severity,
     computer, channel, event and record ID, ATT&CK, Hayabusa's details, all event fields, and the evidence (log file,
-    rule file, SHA-256 of Hayabusa's line). Copy, Word, HTML, CSV, Markdown.
+    rule file, SHA-256 of Hayabusa's line). Custom events are marked as added manually (CSV: column *Origin*). Copy, Word,
+    HTML, CSV, Markdown.
 
   Both use the chosen template, UTC / local time, hostnames, title and **redact** (hostnames, IP addresses, user names and
   account SIDs become stable pseudonyms in the image and every export; the log file is given without its folders).
@@ -287,10 +382,17 @@ boxes re-order by their first event, and every change animates. You never sort a
 One row per host (or per user). Markers are detections, coloured by severity (all levels by default). Grey diamonds
 are notable events that are not detections (service installs, log clears, account changes, explicit credentials).
 Dashed purple lines between rows are analyst-view links. The strip at the top shows raw event density and the axis.
+![Look at one period](../frontend/public/assets/guide/time-range.gif)
+
+![Go through events one by one](../frontend/public/assets/guide/arrow-keys.gif)
+
 * **Drag** across the lanes to select a time range, also inside the current one to narrow it down. Drag the
   selection's **edges** to resize it, its band in the **axis strip** to move it. The view zooms to the selection; the
   range applies to every page. **Last 1h / 24h / 7d / All**, **Start / End** (typed, in the shown time zone) and
   **Reset** do the same.
+* **Select events**: hold **Ctrl** and pull a box over the markers you want (or press **⬚ Select events** first). Right-click
+  the box: **Add to timeline**, with or without a phase. The list below shows the same events. To take a whole period,
+  select the range and right-click an empty place in it: **Add all … to the timeline**. The Custom Sigma timeline does the same.
 * **Wheel** scrolls the host lanes (every host is reachable; the axis stays on top). **Wheel on the axis** or
   **Ctrl+wheel** zooms (also a touchpad pinch); **＋ / －** and the keys **+ - ← →** zoom and pan; **Shift+drag** or the
   middle button pans. **Esc** cancels a drag.
@@ -302,6 +404,9 @@ Dashed purple lines between rows are analyst-view links. The strip at the top sh
   those (**✕** goes back). Click a column title to sort, right-click it to copy its values; click a row for its
   details, right-click it to mark; **Open in Search** continues there. Drag the divider to give the list more room, or
   switch it off with **list below**. The **Custom Sigma timeline** [7] has the same list for its own detections.
+* **↓ and ↑ go through the events**: with the details of a detection open, they open the one below or above it in the list, also when you had
+  opened it on the chart. Hold the key to run through many; the details open where you stop. Once you click somewhere **in the details**, the arrows
+  scroll the details instead; a click on the list, the chart or anywhere else on the page brings them back. **A** adds the event you are looking at.
 
 ### Entity graph (Network topology → Entity graph)
 Nodes: ▢ host · ◇ IP address · ◯ user · ⬡ logon session · ▭ process. A node's border colour is the highest
@@ -318,12 +423,19 @@ type, severity and time range. **Hide system accounts** removes SYSTEM, LOCAL SE
 Pick a host. Processes are linked by Sysmon ProcessGuid/ParentProcessGuid, or by PID and time for
 Security 4688. Each row shows the full command line, user and start time, a badge with the number of
 detections (severity low and above), and a network badge. **Only processes with detections** keeps those
-processes plus their parent chain. Click a process for its detections, network connections, children and
-events.
+processes plus their parent chain; the list next to it sets how severe a detection must be. Click a process for its
+detections, network connections, children and events. **Show in process tree** in the details of any detection leads here,
+to the process behind it. A process that both Sysmon and the Security log recorded is one line.
+
+![Find out what started what](../frontend/public/assets/guide/process-tree.gif)
 
 ### Search [4] (press **/** to type a query)
 A Kibana Discover over every Hayabusa detection of the case (**Hayabusa detections**), and over the raw events
 (**Raw events**, one click away).
+![Search like in Kibana](../frontend/public/assets/guide/search.gif)
+
+![Filter with clicks](../frontend/public/assets/guide/filters.gif)
+
 * **Query bar**: KQL (default) or Lucene (toggle). `Level:crit`, `EventID:4624 and LogonType:10`,
   `MitreTactics:*Lateral*` (Hayabusa's tactic abbreviations and the full names both match), `"psexec"`,
   `EventID >= 4624 and EventID <= 4634`, `(Level:crit or Level:high) and not Computer:DC01`; Lucene:
@@ -349,23 +461,27 @@ A Kibana Discover over every Hayabusa detection of the case (**Hayabusa detectio
   **Surrounding events**, **Open details**. Matches are highlighted. **Export ▾**: CSV (the shown columns, Hayabusa
   style) or JSON Lines (every field) of the whole result.
 * Right-click a result for the marking menu (see *Marking detections*), with *Filter for / out* of the value under the
-  mouse first. Arrow keys, Enter, Space (select) and the menu key work on the results too.
+  mouse first. Arrow keys, Enter, Space (select), Ctrl+A (select every result) and the menu key work on the results too.
 
-The detection panel shows:
-* the rule title, rule ID and version (the rule's modified date plus the SHA-256 of the exact rule file);
-* severity, ATT&CK tactics and techniques, and the rule file;
-* **Matched fields**: each field named in the rule's detection block with this event's value. This is
-  evidence for the analyst. Hayabusa made the match; the tool does not re-run the rule.
-* the fields Hayabusa reported, the rule YAML as run, the source record, and the raw event;
-* for correlation rules, the candidate contributing detections;
-* **Show line** (next to *Hayabusa output*): Hayabusa's own output line for the detection, read back from the
-  output file kept in the case's `hayabusa` folder and checked against the SHA-256 recorded when it was loaded
-  (✓ SHA-256 matches, or a warning when the file was changed afterwards).
+The details of a detection (the panel on the right, everywhere) begin with **what happened**:
+* the command line or script, largest; then the program, what started it, the user, addresses, files. The words the rule
+  looks for are highlighted, every value can be copied, and a right-click on it searches for it;
+* **Show in process tree**, **±5 min**, your marks;
+* **All data of the event** and **Why it fired**: each field named in the rule's detection block with this event's value.
+  This is evidence for the analyst. Hayabusa made the match; the tool does not re-run the rule;
+* the raw event; for correlation rules, the candidate contributing detections.
+
+**About the alert**, closed at the bottom, holds the rest: which rule source detected it, rule ID, version (the rule's modified
+date plus the SHA-256 of the exact rule file) and file, ATT&CK, the rule as run, the source record, and **Show line**:
+Hayabusa's own output line, read back from the output file in the case's `hayabusa` folder and checked against the SHA-256
+recorded when it was loaded.
 
 ### Threat intel [V]
 
 Optional and **off by default**: the tool makes no network connection until you start a lookup here or tick
 *Threat intelligence* in the dialog before an analysis.
+
+![Check addresses online](../frontend/public/assets/guide/threat-intel.gif)
 
 * **API keys**: your own VirusTotal and/or AbuseIPDB key (*API keys & settings*). **Test** checks a key without
   sending case data; **Save** stores it encrypted with Windows DPAPI for your Windows account
@@ -399,14 +515,22 @@ Optional and **off by default**: the tool makes no network connection until you 
   from it in the 2 days before) and press *Re-run the rules now*; no request is sent.
 
 ### Annotations [N]
-Tag any detection, event, entity, link or process as **suspicious**, **benign** or **needs review**, and add a
-note (bottom of every detail panel). Everything is saved in the case and included in exports.
+Everything you said about the case in one list, what was changed last first: the **phase, verdict and note** of detections (right-click a detection on any page),
+and the tags (**suspicious**, **benign**, **needs review**) and notes of events, entities, connections and processes (bottom of their details). **Show** picks one
+kind. A click opens the item, a right-click on a detection changes its marks, and **Marked detections in Search** shows them with all their columns
+(`Phase:* or Verdict:* or Note:*`). Everything is saved in the case and is in every export. The list holds the newest 1,000.
+
+![Say what an alert is](../frontend/public/assets/guide/verdict.gif)
 
 ### Export [E]
 Choose **HTML report** (one read-only file that opens anywhere), **PDF** (printed by Microsoft Edge), **Word**,
 **CSV timeline**, **JSON timeline**, **IOC list** or **Sigma rules from findings**. Exports go to the case's
 `exports` folder. Every export records the Hayabusa version and executable hash, the rules commit and rule-set
-hash, and the SHA-256 of every input file.
+hash, and the SHA-256 of every input file. The phase, verdict and note of a detection stand beside it (CSV: `analyst_phase`, `analyst_tag`, `analyst_note`,
+`on_timeline`), and the reports have a list of all annotations. The IOC list has the addresses and processes that you tagged as **suspicious**. For the attack
+timeline alone use **Export…** on the Hayabusa Timeline.
+
+![Export the case](../frontend/public/assets/guide/report.gif)
 
 ## Analyst-view links (read this)
 
@@ -443,8 +567,15 @@ hosts by time are marked as clock-dependent until both hosts have an offset.
 ## Time zone and theme
 
 **UTC / Local** in the header [U] switches every timestamp between UTC and this computer's time zone. Stored
-data is always UTC. **Dark / Light** [T] switches theme; the light theme is meant for printing and
-presentations. Severity colours are the same everywhere: critical (pink-red), high (orange), medium (amber),
+data is always UTC.
+
+![Change the look](../frontend/public/assets/guide/themes.gif)
+
+**Themes** at the top opens the gallery: Windows 11 dark (the default), Windows 11 light, Glow, Captured motion, Flow and
+Sunrise after the themes of Windows 11, Hayabusa dark and light (the look up to 2.1), Carbon, and the high-contrast themes Night sky
+and Desert. A click applies a theme at once, in every window. **Same as Windows** follows the Windows setting. **T** switches
+between the light and the dark form of the current one. Every theme keeps text at the contrast the accessibility
+guidelines ask for (WCAG AA). Severity colours are the same everywhere: critical (pink-red), high (orange), medium (amber),
 low (blue), informational (grey).
 
 ## Keyboard shortcuts
@@ -452,6 +583,8 @@ low (blue), informational (grey).
 `1` Cases · `2` Alerts · `3` Attack summary · `4` Search · `5` Hayabusa Timeline · `6` Detection timeline ·
 `7` Custom Sigma timeline · `8` Devices · `9` Network topology · `0` Process tree · `I` Indicator search ·
 `Y` Anomaly dashboard · `V` Threat intel · `N` Annotations · `E` Export · `/` type a search · `T` theme ·
-`U` time zone · `Ctrl`+`Z` / `Ctrl`+`Y` undo / redo · on the Hayabusa Timeline `Delete` remove the selected entries,
+`U` time zone · `F1` help · `A` add the detection under the mouse (or the selected ones) to the timeline, `Shift`+`A` with a
+phase · `Ctrl`+`A` select the whole list or every result of the search · `↓` / `↑` on a detection timeline: details of the next / previous
+event · `Ctrl`+`Z` / `Ctrl`+`Y` undo / redo · on the Hayabusa Timeline `C` custom event, `Delete` remove the selected entries,
 `Ctrl`+`A` select all, `Alt`+`↑` / `↓` move them, `F2` rename · `Esc` close the menu, dialog or panel, then clear the selection ·
 `Ctrl`+click a page: open it in a new window · right-click a detection: mark it · `?` list of shortcuts.

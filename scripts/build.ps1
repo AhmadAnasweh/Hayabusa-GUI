@@ -2,9 +2,10 @@
 # Hayabusa compiled in; double-click opens the UI in the default browser), dist\soc-server.exe (the same server as a
 # command line tool for scripts and tests) and dist\rules (community Sigma packs + the analyst's custom rule folder).
 # The web UI is built first: the launcher embeds frontend\dist.
-# Usage: powershell -ExecutionPolicy Bypass -File scripts\build.ps1 [-SkipFrontend] [-SkipBundle]
+# Usage: powershell -ExecutionPolicy Bypass -File scripts\build.ps1 [-SkipFrontend] [-SkipBundle] [-Out dist]
 #   -SkipBundle: reuse target\hayabusa-bundle.zip (staging 5,000 rule files is slow on a hard disk with on-access AV scanning)
-param([switch]$SkipFrontend, [switch]$SkipBundle)
+#   -Out: another folder than dist, e.g. dist\next while a Hayabusa-GUI.exe with an open case runs from dist (it would be stopped)
+param([switch]$SkipFrontend, [switch]$SkipBundle, [string]$Out = 'dist')
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'env.ps1')
@@ -55,7 +56,7 @@ if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 
 # 5. dist\ (a running exe would lock the file). Only this script's own outputs are replaced:
 #    anything else in dist\ (cases, notes, the analyst's rules\custom) is left alone.
-$dist = Join-Path $Root 'dist'
+$dist = Join-Path $Root $Out
 $running = @(Get-Process Hayabusa-GUI, soc-app, soc-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dist\*" })
 $running | Stop-Process -Force
 # a stopped process releases its exe a moment later (and an on-access scanner may hold it briefly): wait, then retry
@@ -73,7 +74,6 @@ Copy-Item (Join-Path $Root 'target\release\soc-server.exe') (Join-Path $dist 'so
 # the browser is the UI now: no WebView2 runtime or loader DLL
 $oldWv = Join-Path $dist 'WebView2Loader.dll'; if (Test-Path $oldWv) { Remove-Item $oldWv -Force }
 Copy-Item (Join-Path $Root 'LICENSE') (Join-Path $dist 'licenses\soc-tool-LICENSE-AGPL-3.0.txt') -Force
-Copy-Item (Join-Path $Root 'README.md') (Join-Path $dist 'README.md') -Force
 Copy-Item (Join-Path $Root 'vendor\hayabusa\licenses\*') (Join-Path $dist 'licenses') -Force
 Copy-Item (Join-Path $Root 'crates\core\assets\sigma-mapping\LICENSE') (Join-Path $dist 'licenses\sigma-to-hayabusa-converter-GPL-3.0.txt') -Force
 # rule packs (replaced) and the custom rule folder (created once, never overwritten)
@@ -85,10 +85,9 @@ $readme = Join-Path $rd 'custom\README.txt'
 if (-not (Test-Path $readme)) {
     "Put your own Sigma rules (.yml / .yaml) in this folder. Hayabusa GUI offers them before every analysis.`r`nGeneric Sigma rules (logsource category/service) are converted for Sysmon and built-in Windows logs automatically." | Out-File -Encoding utf8 $readme
 }
-foreach ($d in 'user-guide.md','developer-guide.md','architecture.md','known-limitations.md','security.md') {
-    $p = Join-Path $Root "docs\$d"; if (Test-Path $p) { Copy-Item $p $dist -Force }
-}
+& (Join-Path $PSScriptRoot 'dist-docs.ps1') -Out $Out
 $h = (Get-FileHash -Algorithm SHA256 (Join-Path $dist 'Hayabusa-GUI.exe')).Hash
-"Hayabusa-GUI.exe SHA-256 $h" | Out-File -Encoding utf8 (Join-Path $dist 'SHA256SUMS.txt')
-(Get-FileHash -Algorithm SHA256 (Join-Path $dist 'soc-server.exe')).Hash + '  soc-server.exe' | Out-File -Append -Encoding utf8 (Join-Path $dist 'SHA256SUMS.txt')
-Write-Host ("dist\Hayabusa-GUI.exe {0:N1} MB  SHA-256 {1}" -f ((Get-Item (Join-Path $dist 'Hayabusa-GUI.exe')).Length / 1MB), $h)
+# in the usual form, so that "sha256sum -c SHA256SUMS.txt" can check it
+$sums = foreach ($f in 'Hayabusa-GUI.exe', 'soc-server.exe') { (Get-FileHash -Algorithm SHA256 (Join-Path $dist $f)).Hash.ToLower() + "  $f" }
+[IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), ($sums -join "`n") + "`n")
+Write-Host ("$Out\Hayabusa-GUI.exe {0:N1} MB  SHA-256 {1}" -f ((Get-Item (Join-Path $dist 'Hayabusa-GUI.exe')).Length / 1MB), $h)
