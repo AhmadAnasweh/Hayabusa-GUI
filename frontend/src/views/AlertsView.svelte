@@ -3,10 +3,15 @@
   // file, and which rule caught it. Sources: the analyst's own Sigma rules, community packs, IOC lists,
   // built-in baseline anomalies and Hayabusa's high/critical detections.
   import { call } from '../lib/api';
-  import { app, openDetail, toast, load as loadData, peek, go, prefs, shared, inv } from '../lib/state.svelte';
+  import { app, openDetail, toast, load as loadData, peek, go, prefs, shared, inv, hasRange, triaged } from '../lib/state.svelte';
   import { SEV, fmtTs, fmtNum, sev, sourceLabel, parseJsonArr, phaseColor } from '../lib/format';
   import { alertMenu, groupMenu } from '../lib/marking';
   import Sev from '../components/Sev.svelte';
+  import { brief } from '../lib/keydata';
+  import KeyLine from '../components/KeyLine.svelte';
+  import NoAnswer from '../components/NoAnswer.svelte';
+  import { failure } from '../lib/api';
+  import type { Failure } from '../lib/api';
 
   interface Props {
     host?: string;
@@ -32,12 +37,12 @@
   let open: Record<string, any[] | 'loading'> = $state({});
   let shown = $state(150);
 
-  let err = $state('');
+  let failed = $state<Failure | null>(null);
   let seq = 0;
   async function load() {
     const my = ++seq;
     const params = { sources, min_level: minLevel, host: host || hostF, hayabusa_min_level: hbMin, from_ts: shared.range.from, to_ts: shared.range.to };
-    err = '';
+    failed = null;
     const hit = peek('alerts.feed', params);
     if (hit) {
       // answered before: shown at once, no request
@@ -50,7 +55,10 @@
       const d = await loadData('alerts.feed', params);
       if (my === seq) data = d; // an older, slower answer never replaces a newer one
     } catch (e) {
-      if (my === seq) err = String(e);
+      if (my === seq) {
+        data = null; // the alerts of other filters
+        failed = failure(e);
+      }
     } finally {
       if (my === seq) loading = false;
     }
@@ -62,7 +70,7 @@
 
   const key = (g: any) => `${g.kind}|${g.source}|${g.rule_id}|${g.host ?? ''}`;
   const groups = $derived.by(() => {
-    let gs: any[] = data?.groups ?? [];
+    let gs: any[] = ((data?.groups ?? []) as any[]).map((g) => ({ ...g, triage: triaged.get(key(g), g.triage) }));
     if (triageF === 'open') gs = gs.filter((g) => !g.triage || g.triage === 'escalated');
     else if (triageF !== 'all') gs = gs.filter((g) => (g.triage ?? 'new') === triageF);
     if (q.trim()) {
@@ -99,9 +107,12 @@
     }
   }
   async function triage(g: any, status: string) {
-    await call('alerts.triage_set', { key: key(g), status });
-    g.triage = status || null;
-    data = { ...data };
+    try {
+      await call('alerts.triage_set', { key: key(g), status });
+    } catch (e) {
+      return toast(String(e), 'error');
+    }
+    triaged.set(key(g), status || null);
     toast(status ? `Marked ${status}` : 'Status cleared', 'ok');
   }
   function details(g: any): string {
@@ -135,9 +146,9 @@
   {#if !embedded}
     <div class="row">
       <h2 class="grow">Alerts</h2>
-      <span class="mut small">{loading ? 'loading…' : `${groups.length} alert group(s)`}{shared.range.from !== null ? ' · limited to the selected time range' : ''}</span>
+      <span class="mut small">{loading ? 'loading…' : `${groups.length} alert group(s)`}{hasRange() ? ' · limited to the selected time range' : ''}</span>
     </div>
-    <p class="mut small" style="margin:0">One card per rule and host. Your own Sigma rules, community packs, IOC lists and baseline anomalies are always listed; Hayabusa's built-in rules only at high/critical (all of them are on the Hayabusa timeline).</p>
+    <p class="mut small" style="margin:0">One card per rule and host. Your own Sigma rules, community packs, IOC lists and baseline anomalies are always listed; Hayabusa's built-in rules only at high/critical (all of them are on the Detection timeline and the Search page).</p>
   {/if}
 
   {#if urgent.length && !embedded}
@@ -169,8 +180,7 @@
     <input type="search" placeholder="Filter text…" bind:value={q} aria-label="Filter alerts" style="width:180px" />
   </div>
 
-  {#if err}
-    <div class="banner err" role="alert">Could not load alerts: {err} <button class="btn small" onclick={load}>Retry</button></div>
+  {#if failed}<NoAnswer {failed} onretry={load} />
   {:else if !data}
     <div class="mut small" role="status">Loading alerts…</div>
   {/if}
@@ -195,12 +205,14 @@
         {#if prefs.threats && g.threats?.length}
           <div class="small threats" title="Threat names the antivirus reported"><span class="mut">Threat:</span> {#each g.threats as t}<b>{t.threat}</b>{#if t.n > 1}<span class="mut"> ×{fmtNum(t.n)}</span>{/if}{' '}{/each}</div>
         {/if}
+        {#if g.kind === 'anomaly'}<div class="small">{details(g)}</div>{:else}<KeyLine details={g.details} eventId={g.event_id} />{/if}
+        <div class="about small">
         {#if files(g).length}
-          <div class="small"><span class="mut">File:</span> {#each files(g).slice(0, 3) as f}<span class="mono file" title={f}>{fileName(f)}</span>{/each}{#if files(g).length > 3}<span class="mut"> +{files(g).length - 3} more</span>{/if}</div>
+          <div><span class="mut">File:</span> {#each files(g).slice(0, 3) as f}<span class="mono file" title={f}>{fileName(f)}</span>{/each}{#if files(g).length > 3}<span class="mut"> +{files(g).length - 3} more</span>{/if}</div>
         {/if}
-        <div class="small"><span class="mut">Caught by:</span> {#if g.kind === 'anomaly'}built-in baseline rule <span class="mono">{g.rule_id}</span>{:else}<span class="mono">{g.rule_file ?? ''}</span> <span class="mut mono">{g.rule_id}</span>{/if}
+        <div><span class="mut">Caught by:</span> {#if g.kind === 'anomaly'}built-in baseline rule <span class="mono">{g.rule_id}</span>{:else}<span class="mono">{g.rule_file ?? ''}</span> <span class="mut mono">{g.rule_id}</span>{/if}
           {#if parseJsonArr(g.mitre_tags).length}<span class="mut"> · {parseJsonArr(g.mitre_tags).join(' ')}</span>{/if}</div>
-        {#if details(g)}<div class="det small mono" title={details(g)}>{details(g)}</div>{/if}
+        </div>
         <div class="row small actions">
           <button class="btn small" onclick={() => toggle(g)}>{open[k] ? 'Hide' : 'Show'} {g.kind === 'anomaly' ? 'findings' : 'events'}</button>
           <button class="btn small" onclick={() => (g.kind === 'anomaly' ? openDetail({ type: 'anomaly', id: g.sample_id }) : openDetail({ type: 'alert', id: g.sample_id }))}>Open first</button>
@@ -220,7 +232,7 @@
                   <tr class="click" onclick={() => openDetail({ type: 'anomaly', id: it.id })}><td class="nowrap">{fmtTs(it.ts, prefs.tz, false)}</td><td><Sev level={it.level_num} /></td><td>{it.description}</td></tr>
                 {:else}
                   {@const m = inv.marks[it.id]}
-                  <tr class="click" style={m?.phase ? `box-shadow: inset 4px 0 0 ${phaseColor(m.phase, prefs.phases, prefs.theme)}` : ''} onclick={() => openDetail({ type: 'alert', id: it.id })} oncontextmenu={(e) => { e.stopPropagation(); alertMenu(e, { ...it, rule_title: g.rule_title, host: g.host }); }} title={m?.phase ? `Marked: ${m.phase}` : 'Right-click to mark'}><td class="nowrap">{fmtTs(it.ts, prefs.tz)}</td><td class="mono">{fileName(String(it.evtx_file ?? ''))}</td><td>#{it.record_id ?? ''}</td><td class="mono det1">{(() => { try { return Object.entries(JSON.parse(it.details ?? '{}')).map(([a, b]) => `${a}: ${b}`).join(' · '); } catch { return ''; } })()}</td></tr>
+                  <tr class="click" style={m?.phase ? `box-shadow: inset 4px 0 0 ${phaseColor(m.phase, prefs.phases, prefs.theme)}` : ''} onclick={() => openDetail({ type: 'alert', id: it.id })} onmouseenter={() => (app.hover = { id: it.id, row: { ...it, rule_title: g.rule_title, host: g.host } })} onmouseleave={() => (app.hover = null)} oncontextmenu={(e) => { e.stopPropagation(); alertMenu(e, { ...it, rule_title: g.rule_title, host: g.host }); }} title={m?.phase ? `On the timeline: ${m.phase}` : 'Click: details · right-click or A: add to the timeline'}><td class="nowrap">{fmtTs(it.ts, prefs.tz)}</td><td class="mono det1" title={brief(it.details)}>{brief(it.details)}</td></tr>
                 {/if}
               {/each}
             </tbody></table>
@@ -251,7 +263,7 @@
   .pchip { display: inline-flex; gap: 5px; align-items: center; background: var(--panel2); border: 1px solid var(--line2); border-radius: 12px; padding: 1px 9px; cursor: pointer; }
   .pchip.off { opacity: .5; }
   .feed { display: flex; flex-direction: column; gap: 8px; }
-  .alert { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--sevc); border-radius: var(--radius); padding: 8px 12px; display: flex; flex-direction: column; gap: 3px; }
+  .alert { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--sevc); border-radius: var(--radius-card); padding: 8px 12px; display: flex; flex-direction: column; gap: 4px; }
   .alert.triaged { opacity: .6; }
   .head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .title { font-size: 14px; }
@@ -267,8 +279,9 @@
   .count { font-weight: 700; font-size: 14px; }
   .meta { display: flex; gap: 14px; flex-wrap: wrap; color: var(--fg2); }
   .file { background: var(--panel2); padding: 0 5px; border-radius: 3px; margin-right: 4px; }
-  .det { color: var(--fg2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; word-break: break-all; }
-  .det1 { max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* what describes the alert itself: last, small */
+  .about { display: flex; flex-wrap: wrap; gap: 0 18px; font-size: 11px; color: var(--mut); }
+  .det1 { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .actions { margin-top: 2px; gap: 4px; }
   .sep { width: 1px; height: 16px; background: var(--line2); margin: 0 4px; }
   .linkish { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-weight: 600; }
@@ -276,7 +289,7 @@
   .nowrap { white-space: nowrap; }
   tr.click { cursor: pointer; }
   tr.click:hover { background: var(--hover); }
-  .banner.urgent { background: var(--err-bg); color: var(--err-fg); border: 1px solid #c43c5c; border-radius: var(--radius); padding: 8px 12px; }
+  .banner.urgent { background: var(--err-bg); color: var(--err-fg); border: 1px solid var(--bad-line); border-radius: var(--radius-card); padding: 8px 12px; }
   .tri-acknowledged { color: var(--ok-fg); }
   .tri-escalated { color: #ffb36b; }
   .tri-false_positive { color: var(--mut); }

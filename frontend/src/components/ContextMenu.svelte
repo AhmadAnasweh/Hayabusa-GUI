@@ -24,6 +24,7 @@
     });
   });
   function close() {
+    settle();
     app.menu = null;
     subs = [];
   }
@@ -46,9 +47,45 @@
     subs[level] = { ...s, x, y };
     if (focus) box.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
   }
+  // The way from an item to its submenu is a diagonal over other items. While the mouse heads for the open submenu they do
+  // not take it away; when it stops on one of them (or turns), that one counts.
+  let last = { x: 0, y: 0 };
+  let wait: { t: ReturnType<typeof setTimeout>; level: number; run: () => void } | null = null;
+  function heading(level: number, x: number, y: number) {
+    const b = subs[level] && subEls[level]?.getBoundingClientRect();
+    if (!b) return false;
+    const right = b.left + b.width / 2 > x;
+    const ex = right ? b.left : b.right;
+    if (right ? x >= ex || x <= last.x : x <= ex || x >= last.x) return false;
+    // inside the triangle between where the mouse was and the near edge of the submenu (a little larger than it)
+    const k = (x - last.x) / (ex - last.x);
+    return y >= last.y + (b.top - 24 - last.y) * k - 3 && y <= last.y + (b.bottom + 24 - last.y) * k + 3;
+  }
+  function settle() {
+    if (wait) clearTimeout(wait.t);
+    wait = null;
+  }
   function hover(level: number, idx: number, it: MenuItem, e: MouseEvent) {
-    if (it.children && !it.disabled) openSub(level, idx, it.children, e.currentTarget as HTMLElement);
-    else if (subs.length > level) subs = subs.slice(0, level);
+    const btn = e.currentTarget as HTMLElement;
+    const run = () => {
+      settle();
+      if (it.children && !it.disabled) { if (subs[level]?.parent !== idx) openSub(level, idx, it.children, btn); }
+      else if (subs.length > level) subs = subs.slice(0, level);
+    };
+    settle();
+    if (subs[level] && subs[level].parent !== idx && heading(level, e.clientX, e.clientY)) wait = { t: setTimeout(run, 320), level, run };
+    else run();
+  }
+  function moved(e: MouseEvent) {
+    if (!app.menu) return;
+    if (wait && Math.hypot(e.clientX - last.x, e.clientY - last.y) > 1) {
+      const w = wait;
+      clearTimeout(w.t);
+      if (heading(w.level, e.clientX, e.clientY)) wait = { ...w, t: setTimeout(w.run, 320) };
+      else if (subEls[w.level]?.contains(e.target as Node)) wait = null; // arrived
+      else w.run();
+    }
+    last = { x: e.clientX, y: e.clientY };
   }
   function key(e: KeyboardEvent, level: number) {
     const box = level === 0 ? el : subEls[level - 1];
@@ -80,7 +117,7 @@
   }
 </script>
 
-<svelte:window onmousedown={outside} onblur={close} onresize={close} />
+<svelte:window onmousemove={moved} onmousedown={outside} onblur={close} onresize={close} />
 
 {#snippet list(items: MenuItem[], level: number)}
   {#each items as it, idx}

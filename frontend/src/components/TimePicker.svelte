@@ -3,7 +3,7 @@
   // start / end, recently used. Presets count back from the end of the case's data by default (the evidence is
   // historical), or from now. Every page filters by this one range.
   import { tick } from 'svelte';
-  import { app, prefs, shared, setRange, load } from '../lib/state.svelte';
+  import { app, prefs, shared, setRange, load, caseDir } from '../lib/state.svelte';
   import { fmtTs, parseTs, fmtDur } from '../lib/format';
 
   let { compact = false }: { compact?: boolean } = $props();
@@ -26,16 +26,18 @@
   ];
 
   async function loadBounds() {
-    if (!app.status?.case) return;
+    const dir = caseDir();
+    if (!dir) return;
     try {
       const ov = await load('case.overview');
+      if (dir !== caseDir()) return; // "Last 24 hours" counts back from the end of this case, not of the one before
       bounds = { lo: ov?.counts?.first_alert ?? ov?.counts?.first_event ?? null, hi: ov?.counts?.last_alert ?? ov?.counts?.last_event ?? null };
     } catch {
       /* no case */
     }
   }
   $effect(() => {
-    void app.status?.case?.dir; void app.dataVersion;
+    void caseDir(); void app.dataVersion;
     loadBounds();
   });
 

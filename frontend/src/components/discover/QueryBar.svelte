@@ -2,6 +2,7 @@
   // Query bar of the Search page: KQL (default) or Lucene, coloured as you type, with autocomplete of field names,
   // operators and real values from the case, inline problems ("did you mean ...?") with a one-click fix, the query
   // history, saved searches and one-click presets.
+  import HowTo from '../HowTo.svelte';
   import { tick } from 'svelte';
   import { prefs, shared, toast, ask, discover, bumpPopular, tzOffset } from '../../lib/state.svelte';
   import { lex, completionContext, quoteValue, TYPE_ICON } from '../../lib/discover';
@@ -296,6 +297,7 @@
     {#each PRESETS as [l, q]}
       <button class="chip pre" onclick={() => { if (shared.search.lang !== 'kql') shared.search.lang = 'kql'; draft = q; submit(); }} title={q}>{l}</button>
     {/each}
+    <HowTo id="search" label="How to search" />
   </div>
 </div>
 <svelte:window onmousedown={(e) => { if (menu && !(e.target as HTMLElement).closest('.menus')) menu = ''; }} />

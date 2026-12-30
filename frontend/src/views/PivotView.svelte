@@ -6,9 +6,11 @@
   import { untrack } from 'svelte';
   import type cytoscape from 'cytoscape';
   import { loadCytoscape } from '../lib/cy';
-  import { app, toast, load as loadData, peek, openDetail, drill, go, useTab, valueMenu, prefs, shared } from '../lib/state.svelte';
+  import { app, toast, load as loadData, peek, openDetail, drill, go, useTab, valueMenu, prefs, shared, hasRange } from '../lib/state.svelte';
   import { parseTs } from '../lib/format';
-  import { call } from '../lib/api';
+  import { call, failure } from '../lib/api';
+  import type { Failure } from '../lib/api';
+  import NoAnswer from '../components/NoAnswer.svelte';
   import { SEV, sev, fmtTs, fmtNum, sourceLabel, clip } from '../lib/format';
   import { pcIcon, towerIcon, globeIcon, userIcon, fileIcon, tagIcon } from '../lib/icons';
   import Sev from '../components/Sev.svelte';
@@ -42,7 +44,7 @@
   let lower = $state<'list' | 'rules' | 'related'>('list');
   let data: any = $state(null);
   let loading = $state(false);
-  let err = $state('');
+  let failed = $state<Failure | null>(null);
   let suggest: any = $state(null);
   let selHost: string | null = $state(null);
   let ruleF: { id: string; title: string } | null = $state(null);
@@ -63,6 +65,7 @@
     return { q: v, kind, from_ts: a, to_ts: b };
   };
 
+  let runs = 0;
   async function run(value?: string, k?: string) {
     if (value !== undefined) q = value;
     if (k !== undefined) kind = k;
@@ -83,11 +86,12 @@
     selHost = null;
     ruleF = null;
     period = null;
-    err = '';
+    failed = null;
     // the list belongs to the previous value: drop it, and any answer for it still on its way
     ev = null;
     evSeq++;
     const p = params(v);
+    const my = ++runs; // the same value with another kind or period is another question too
     const hit = peek('pivot.search', p);
     if (hit) {
       data = hit;
@@ -96,10 +100,11 @@
       loading = true;
       try {
         const d = await loadData('pivot.search', p);
-        if (current !== v) return; // a newer search is on its way
+        if (my !== runs) return; // a newer search is on its way
         data = d;
       } catch (e) {
-        err = String(e);
+        if (my !== runs) return;
+        failed = failure(e);
         data = null;
       }
       loading = false;
@@ -109,6 +114,8 @@
   }
 
   let evSeq = 0;
+  /** no answer: neither the list of another host nor "None." is right then */
+  let evFailed = $state<Failure | null>(null);
   async function loadEvents(reset: boolean) {
     // only for the value currently searched (a filter reset during a new search must not reload the old one)
     if (!data || data.q !== current) return;
@@ -119,12 +126,16 @@
       from_ts: period ? period[0] : data.from_ts, to_ts: period ? period[1] : data.to_ts,
     };
     evLoading = true;
+    evFailed = null;
     try {
       const r = await loadData('pivot.events', p);
       if (my !== evSeq) return;
       ev = reset ? r : { ...r, hits: [...(ev?.hits ?? []), ...r.hits] };
     } catch (e) {
-      if (my === evSeq) toast(String(e), 'error');
+      if (my === evSeq && reset) {
+        ev = null; // the events of another host, rule or period
+        evFailed = failure(e);
+      } else if (my === evSeq) toast(String(e), 'error');
     }
     if (my === evSeq) evLoading = false;
   }
@@ -333,15 +344,15 @@
     <label class="inline" title="Start ({prefs.tz === 'utc' ? 'UTC' : 'local time'}); empty = start of the case">From <input type="text" bind:value={fromS} placeholder="YYYY-MM-DD HH:MM" style="width:150px" disabled={useRange} onkeydown={(e) => e.key === 'Enter' && run()} /></label>
     <label class="inline">To <input type="text" bind:value={toS} placeholder="YYYY-MM-DD HH:MM" style="width:150px" disabled={useRange} onkeydown={(e) => e.key === 'Enter' && run()} /></label>
     <button class="btn small ghost" disabled={useRange || (!fromS && !toS)} onclick={() => { fromS = ''; toS = ''; run(); }}>Whole case</button>
-    <label class="inline" title="Only the range selected on the Hayabusa timeline (Shift+drag there)"><input type="checkbox" bind:checked={useRange} disabled={shared.range.from === null} onchange={() => run()} /> timeline selection</label>
+    <label class="inline" title="Only the time range at the top of the window (or drag over the Detection timeline)"><input type="checkbox" bind:checked={useRange} disabled={!hasRange() && !useRange} onchange={() => run()} /> timeline selection</label>
     {#if app.pivot.history.length > 1}
       <span class="mut hist">Recent:</span>{#each app.pivot.history.filter((h) => h !== current).slice(0, 6) as h}<button class="chip link" onclick={(e) => (e.ctrlKey ? go('pivot', { q: h, kind: 'auto' }, { newTab: true, title: `Indicator: ${clip(h, 32)}` }) : run(h, 'auto'))} title="Ctrl+click: in a new tab">{clip(h, 32)}</button>{/each}
     {/if}
   </div>
 
-  {#if err}<div class="banner err">{err}</div>{/if}
+  {#if failed}<NoAnswer {failed} onretry={() => run(current)} />{/if}
 
-  {#if !data && !loading}
+  {#if !data && !loading && !failed}
     <div class="panel intro">
       <p>Type any value to see <b>where it appears in the case</b>: the hosts light up on the map, with its role on each (owner of an address, logons from it, processes of a file), when it was active, the <b>rules that detected activity involving it</b> and every event that mentions it. Exact fields (users, addresses, hosts) and any text inside events (command lines, paths, hashes) are searched.</p>
       {#if examples.length}
@@ -443,6 +454,7 @@
           {#each related as [k, vals]}
             <div class="row rel"><span class="mut small relk">{RELATED_NAME[k] ?? k}</span>{#each vals.slice(0, 20) as r}<button class="chip link" onclick={(e) => (e.ctrlKey ? go('pivot', { q: r.value, kind: 'auto' }, { newTab: true, title: `Indicator: ${clip(r.value, 32)}` }) : run(r.value, 'auto'))} oncontextmenu={(e) => valueMenu(e, k === 'ips' ? 'ip' : k === 'users' ? 'user' : 'text', r.value)} title="{fmtNum(r.n)} records · click: search it · Ctrl+click: in a new tab"><span class="mono">{clip(r.value, 48)}</span></button>{/each}</div>
           {/each}
+        {:else if evFailed}<NoAnswer failed={evFailed} onretry={() => loadEvents(true)} />
         {:else if ev?.hits?.length}
           <table class="grid small evs fixed" class:stale={evLoading}>
             <colgroup><col style="width:204px" /><col style="width:150px" />{#if what === 'alert'}<col style="width:92px" /><col style="width:26%" />{:else}<col style="width:210px" />{/if}<col /></colgroup>

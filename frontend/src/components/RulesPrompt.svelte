@@ -5,6 +5,7 @@
   import { fmtNum } from '../lib/format';
   import { app, toast } from '../lib/state.svelte';
   import PathPicker from './PathPicker.svelte';
+  import HowTo from './HowTo.svelte';
 
   interface Props {
     initialDirs: string[];
@@ -61,7 +62,17 @@
   function removeDir(d: string) {
     dirs = dirs.filter((x) => x !== d);
   }
+  let going = false; // a double click on "Start analysis" is one start
   async function go() {
+    if (going) return;
+    going = true;
+    try {
+      await start();
+    } finally {
+      going = false;
+    }
+  }
+  async function start() {
     const use = hasOwn === 'yes' ? dirs : [];
     if (use.length) await call('rules.remember_dirs', { dirs: use }).catch(() => {});
     let providers: string[] = [];
@@ -86,12 +97,12 @@
 
 <div class="modal-bg" role="presentation">
   <div class="modal rules" role="dialog" aria-modal="true" aria-label="Rules for this analysis">
-    <h2>Before the analysis: which rules should run?</h2>
+    <div class="row"><h2 class="grow">Before the analysis: which rules should run?</h2><HowTo id="own-rules" /></div>
     <p class="mut small">Hayabusa is the detection engine. Every rule below is executed by Hayabusa against the EVTX files. Sigma is the rule format for event logs; YARA rules match bytes in files and memory and do not apply to EVTX records.</p>
 
     <section>
       <div class="row"><span class="tick on">✓</span><b class="grow">Built-in Hayabusa rules</b><span class="mut small">{builtinRules}</span></div>
-      <p class="mut small ind">About 5,000 rules (Hayabusa's own plus the complete SigmaHQ Windows set, already converted). Results appear on the <b>Hayabusa timeline</b>.</p>
+      <p class="mut small ind">About 5,000 rules (Hayabusa's own plus the complete SigmaHQ Windows set, already converted). Results appear on the <b>Detection timeline</b>, the Search page and, when they are high or critical, on the Alerts page.</p>
     </section>
 
     <section>

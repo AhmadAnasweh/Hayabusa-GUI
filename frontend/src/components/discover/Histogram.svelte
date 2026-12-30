@@ -11,9 +11,11 @@
     hist: any;
     total: number | null;
     loading?: boolean;
+    /** there was no answer */
+    none?: boolean;
     onrange: (from: number, to: number) => void;
   }
-  let { hist, total, loading = false, onrange }: Props = $props();
+  let { hist, total, loading = false, none = false, onrange }: Props = $props();
   let box: HTMLDivElement | undefined = $state();
   let width = $state(900);
   const H = 96, PLOT = 74, LEFT = 44, RIGHT = 8;
@@ -121,7 +123,7 @@
 
 <div class="hist" bind:this={box}>
   <div class="hh">
-    <span class="tot" data-testid="hit-count">{#if total === null}…{:else}<b>{fmtNum(total)}</b> hit{total === 1 ? '' : 's'}{/if}</span>
+    <span class="tot" data-testid="hit-count">{#if none}no answer{:else if total === null}…{:else}<b>{fmtNum(total)}</b> hit{total === 1 ? '' : 's'}{/if}</span>
     {#if hist?.interval}<span class="mut small">Interval: auto ({hist.interval})</span>{/if}
     {#if loading}<span class="mut small">updating…</span>{/if}
     <div class="spacer"></div>

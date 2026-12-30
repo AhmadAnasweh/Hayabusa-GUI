@@ -70,6 +70,11 @@
 <style>
   .pane { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; min-width: 0; }
   .pane.with-detail { grid-template-columns: minmax(0, 1fr) clamp(360px, 34%, 620px); }
+  /* half a screen: the details lie over the page instead of pressing it together */
+  @media (max-width: 1240px) {
+    .pane.with-detail { grid-template-columns: minmax(0, 1fr); }
+    .pane.with-detail > :global(.drawer) { position: absolute; top: 0; right: 0; bottom: 0; width: min(560px, 94%); z-index: 40; background: var(--bg2); box-shadow: var(--shadow); }
+  }
   /* hidden, not removed: graphs keep their size, pages keep their scroll position */
   .pane:not(.active) { visibility: hidden; pointer-events: none; }
   .view { min-height: 0; min-width: 0; overflow: auto; padding: 12px; }

@@ -1,34 +1,20 @@
 // Severity palette: single source for every view (exports use the light values). Validated with the dataviz
 // validator for both themes (adjacent pairs low..critical; informational is a neutral context gray).
+import { baseNow, setBase } from './base.svelte';
+
 type SevEntry = { name: string; short: string; color: string; text: string };
-const SEV_LIGHT: Record<number, SevEntry> = {
-  5: { name: 'critical', short: 'crit', color: '#d42a6a', text: '#ffffff' },
-  4: { name: 'high', short: 'high', color: '#f0621a', text: '#ffffff' },
-  3: { name: 'medium', short: 'med', color: '#d6a600', text: '#111111' },
-  2: { name: 'low', short: 'low', color: '#3b82f6', text: '#ffffff' },
-  1: { name: 'informational', short: 'info', color: '#8b95a7', text: '#ffffff' },
-  0: { name: 'none', short: '-', color: '#5f6b7d', text: '#ffffff' },
-};
-const SEV_DARK: Record<number, SevEntry> = {
-  5: { name: 'critical', short: 'crit', color: '#cf47a8', text: '#ffffff' },
-  4: { name: 'high', short: 'high', color: '#ea4a2a', text: '#ffffff' },
-  3: { name: 'medium', short: 'med', color: '#c9a400', text: '#111111' },
-  2: { name: 'low', short: 'low', color: '#338ced', text: '#ffffff' },
-  1: { name: 'informational', short: 'info', color: '#8b95a7', text: '#111111' },
-  0: { name: 'none', short: '-', color: '#5f6b7d', text: '#ffffff' },
-};
-/** The palette of the current theme (kept in step by setTheme). */
-export const SEV: Record<number, SevEntry> = { ...SEV_DARK };
-let sevTheme: 'dark' | 'light' = 'dark';
-export function setSevTheme(t: 'dark' | 'light') {
-  sevTheme = t;
-  Object.assign(SEV, t === 'dark' ? SEV_DARK : SEV_LIGHT);
-}
+const NAMES: [string, string][] = [['none', '-'], ['informational', 'info'], ['low', 'low'], ['medium', 'med'], ['high', 'high'], ['critical', 'crit']];
+/** The text on a badge is white or near-black, whichever is easier to read on its colour (at least 4.5 : 1). */
+const palette = (colours: string[]): Record<number, SevEntry> => Object.fromEntries(colours.map((color, n) => [n, { name: NAMES[n][0], short: NAMES[n][1], color, text: inkOn(color) }]));
+const SEV_LIGHT = palette(['#5f6b7d', '#8b95a7', '#3b82f6', '#d6a600', '#f0621a', '#d42a6a']);
+const SEV_DARK = palette(['#5f6b7d', '#8b95a7', '#338ced', '#c9a400', '#ea4a2a', '#cf47a8']);
+/** The palette of the theme on screen. Reading a colour from it follows the theme. */
+export const SEV: Record<number, SevEntry> = Object.defineProperties({}, Object.fromEntries([0, 1, 2, 3, 4, 5].map((n) => [n, { enumerable: true, get: () => (baseNow() === 'dark' ? SEV_DARK : SEV_LIGHT)[n] }])));
+export const setSevTheme = setBase;
 export function sevFor(n: number | null | undefined, theme: 'dark' | 'light'): SevEntry {
   const p = theme === 'dark' ? SEV_DARK : SEV_LIGHT;
   return p[Math.max(0, Math.min(5, Number(n ?? 0)))] ?? p[0];
 }
-export const currentSevTheme = () => sevTheme;
 export const LINK_COLOR = '#9b7bff';
 export const OBSERVED_COLOR = '#7d8899';
 
@@ -55,6 +41,9 @@ export function fmtTs(us: number | null | undefined, tz: Tz, withMs = true): str
   const sign = off >= 0 ? '+' : '-';
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${withMs ? '.' + pad((ms + 1000) % 1000, 3) : ''} ${sign}${pad(Math.floor(Math.abs(off) / 60))}:${pad(Math.abs(off) % 60)}`;
 }
+
+/** A time range as text, also one that is open at one end. */
+export const rangeText = (r: { from: number | null; to: number | null }, tz: Tz) => `${r.from === null ? 'start of the data' : fmtTs(r.from, tz, false)} → ${r.to === null ? 'end of the data' : fmtTs(r.to, tz, false)}`;
 
 /** Parse "YYYY-MM-DD HH:MM[:SS]" in the current display zone to UTC microseconds. */
 export function parseTs(s: string, tz: Tz): number | null {

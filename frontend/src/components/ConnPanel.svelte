@@ -1,6 +1,8 @@
 <script lang="ts">
   // "When and what is this connection": everything behind one line of a network view.
-  import { call } from '../lib/api';
+  import { call, failure } from '../lib/api';
+  import type { Failure } from '../lib/api';
+  import NoAnswer from './NoAnswer.svelte';
   import { app, drill, openDetail, toast, prefs } from '../lib/state.svelte';
   import { fmtTs, fmtNum, fmtDay, protoColor, sev } from '../lib/format';
   import Sev from './Sev.svelte';
@@ -11,30 +13,51 @@
     kept?: string[];
     from?: number | null;
     to?: number | null;
+    /** how the two ends are called on the page (a group of internet addresses has an internal name) */
     srcLabel?: string;
+    dstLabel?: string;
+    /** the filters of the drawing: they decide which internet addresses are in a group */
+    filter?: { protos?: string[]; outcome?: string; min_level?: number; focus?: string | null };
     onclose: () => void;
   }
-  let { src, dst, kept = [], from = null, to = null, srcLabel = '', onclose }: Props = $props();
+  let { src, dst, kept = [], from = null, to = null, srcLabel = '', dstLabel = '', filter = {}, onclose }: Props = $props();
   let d: any = $state(null);
   let loading = $state(false);
+  let failed = $state<Failure | null>(null);
+  let shown = '';
   let tip: { x: number; y: number; text: string } | null = $state(null);
 
   $effect(() => {
     void src; void dst; void from; void to;
     load();
   });
+  let seq = 0;
   async function load() {
+    const my = ++seq; // the connection clicked before may arrive last
     loading = true;
+    failed = null;
+    const of = `${src}|${dst}`;
+    if (of !== shown) d = null; // the numbers of another connection never stand under this one
+    shown = of;
     try {
-      d = await call('net.edge_detail', { src, dst, from_ts: from, to_ts: to, kept_external: kept });
+      const r = await call('net.edge_detail', { ...filter, src, dst, from_ts: from, to_ts: to, kept_external: kept });
+      if (my !== seq) return;
+      d = r;
     } catch (e) {
-      toast(String(e), 'error');
+      if (my !== seq) return;
+      d = null;
+      failed = failure(e);
     }
     loading = false;
   }
   async function openAll(proto?: string) {
-    const uids: number[] = await call('net.edge_events', { src, dst, proto, from_ts: from, to_ts: to, kept_external: kept });
-    drill({ label: `${srcLabel || src} → ${dst}${proto ? ' (' + proto + ')' : ''}: ${uids.length} events`, tab: 'events', uids });
+    let uids: number[];
+    try {
+      uids = await call('net.edge_events', { ...filter, src, dst, proto, from_ts: from, to_ts: to, kept_external: kept });
+    } catch (e) {
+      return toast(String(e), 'error');
+    }
+    drill({ label: `${srcLabel || src} → ${dstLabel || dst}${proto ? ' (' + proto + ')' : ''}: ${uids.length} events`, tab: 'events', uids });
   }
   const days = $derived((d?.days ?? []) as { day: number; n: number; fail: number }[]);
   const maxDay = $derived(Math.max(1, ...days.map((x) => x.n)));
@@ -47,8 +70,9 @@
     <h3 class="grow">Connection</h3>
     <button class="btn small ghost" onclick={onclose} aria-label="Close connection details">✕</button>
   </div>
-  <div class="route"><span class="mono">{srcLabel || src}</span> <span class="mut">→</span> <span class="mono">{dst}</span></div>
+  <div class="route"><span class="mono">{srcLabel || src}</span> <span class="mut">→</span> <span class="mono">{dstLabel || dst}</span></div>
   {#if loading && !d}<div class="mut small">loading…</div>{/if}
+  {#if failed}<NoAnswer {failed} onretry={load} />{/if}
   {#if d?.total}
     <div class="kv small">
       <div>Events</div><div><b>{fmtNum(d.total.n)}</b> · <span class="ok">{fmtNum(d.total.ok)} successful</span> · <span class="bad">{fmtNum(d.total.fail)} failed</span></div>

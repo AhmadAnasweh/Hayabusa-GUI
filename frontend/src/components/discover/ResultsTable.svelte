@@ -2,14 +2,18 @@
   // Results table of the Search page. Virtual: only the rows on screen exist, so it scrolls through 650,000
   // results as smoothly as through 50 (rows come from the server in blocks as you scroll). Columns can be sorted,
   // dragged to reorder, resized and removed; rows expand inline (Table / JSON); right-click marks detections.
-  import { tick } from 'svelte';
-  import { prefs, shared, inv, showMenu, openDetail, copyColumnItems } from '../../lib/state.svelte';
+  import { tick, untrack } from 'svelte';
+  import { app, prefs, shared, selected as selectedIds, inv, showMenu, openDetail, copyColumnItems, useTab } from '../../lib/state.svelte';
   import type { MenuItem } from '../../lib/state.svelte';
-  import { alertMenu } from '../../lib/marking';
+  import { alertMenu, byKeys } from '../../lib/marking';
+  import { keyOf, forPage } from '../../lib/keys';
+  import { pullRows, idsBetween, selectStretch } from '../../lib/pull.svelte';
+  import AddButton from '../AddButton.svelte';
   import { fmtTs, sev, phaseColor, verdictOf, fmtNum, inkOn, threatName } from '../../lib/format';
   import { fieldValue, cellText } from '../../lib/discover';
   import type { Field } from '../../lib/discover';
   import DocView from './DocView.svelte';
+  import HowTo from '../HowTo.svelte';
 
   interface Props {
     total: number;
@@ -25,17 +29,25 @@
     onsurrounding: (id: number) => void;
     anchorId?: number | null;
     loading?: boolean;
+    /** rows whose answer did not come */
+    missing?: (i: number) => boolean;
     /** changes with the search request: expanded rows and the cursor belong to one result */
     resetKey?: string;
     /** the search behind the rows: "copy all values" of a column reads every result, not only the loaded rows */
     request?: any;
+    /** selects every result of the search, also those that were never loaded; without it the rows are all there is */
+    onall?: () => void;
+    /** every result is selected */
+    all?: boolean;
   }
-  let { total, rows, need, columns, fields, hl, onsort, oncolumns, onfilter, onexists, onsurrounding, anchorId = null, loading = false, resetKey = '', request = null }: Props = $props();
+  let { total, rows, need, columns, fields, hl, onsort, oncolumns, onfilter, onexists, onsurrounding, anchorId = null, loading = false, missing = () => false, resetKey = '', request = null, onall, all = false }: Props = $props();
+  const tab = useTab()!;
 
   const ROW = 30;
+  const HEAD = 31;
   const DEFAULT_W: Record<string, number> = { Level: 92, Computer: 170, Host: 150, RuleTitle: 320, EventID: 76, RecordID: 90, MitreTactics: 160, MitreTags: 150, Details: 460, Channel: 170, Phase: 140, Verdict: 110, Note: 220 };
   const width = (c: string) => shared.search.widths[c] ?? DEFAULT_W[c] ?? 180;
-  const gridCols = $derived(`34px 22px 26px 196px ${columns.map((c) => `${width(c)}px`).join(' ')} minmax(40px, 1fr)`);
+  const gridCols = $derived(`34px 22px 40px 196px ${columns.map((c) => `${width(c)}px`).join(' ')} minmax(40px, 1fr)`);
   const sortable = (c: string) => c === 'Timestamp' || fields.find((f) => f.name === c)?.sortable;
 
   let scroller: HTMLDivElement | undefined = $state();
@@ -46,14 +58,26 @@
   let expanded = $state<Record<number, number>>({}); // row index -> measured height of its detail
   let cursor = $state(-1);
   let lastClick = -1;
+  /** the row under the mouse */
+  let over = $state(-1);
+  // what is under the mouse changes without the mouse too: another search, another window
+  $effect(() => {
+    if (over < 0) return;
+    const r = rows[over];
+    untrack(() => (app.hover = r ? { id: r.id, row: r } : null));
+  });
 
-  // reset when the result changes
-  // a new search with the same number of hits is still another result (its row 0 is another detection)
-  let resultKey = $derived(`${total}|${resetKey}`);
+  // Another search begins at the top (also with the same number of hits: its row 0 is another detection). The same one with more or
+  // fewer hits, because something was marked, stays where it is; its rows close, they may have moved.
+  const resultKey = $derived(resetKey || String(total));
+  $effect(() => {
+    void resultKey; void total;
+    expanded = {};
+  });
   $effect(() => {
     void resultKey;
-    expanded = {};
     cursor = -1;
+    lastClick = -1;
     if (scroller) scroller.scrollTop = 0;
     scrollTop = 0;
   });
@@ -116,28 +140,49 @@
   }
 
   // ---------- selection
-  const selected = $derived(new Set(shared.selection));
+  const selected = $derived(selectedIds());
   function toggleSel(i: number, e: MouseEvent | KeyboardEvent) {
     const r = rows[i];
     if (!r) return;
     if ('shiftKey' in e && e.shiftKey && lastClick >= 0) {
-      const [a, b] = [Math.min(lastClick, i), Math.max(lastClick, i)];
-      const ids = new Set(shared.selection);
-      for (let k = a; k <= b; k++) if (rows[k]) ids.add(rows[k].id);
-      shared.selection = [...ids];
+      void selectStretch(stretch, lastClick, i);
     } else {
       shared.selection = selected.has(r.id) ? shared.selection.filter((x) => x !== r.id) : [...shared.selection, r.id];
     }
     lastClick = i;
   }
+  // hold the mouse and pull over rows: they are selected (inside one row it selects text, as always)
+  const stretch = { idAt: (i: number) => rows[i]?.id, idsIn: async (a: number, b: number) => (request ? idsBetween($state.snapshot(request), a, b) : []) };
+  const pull = pullRows({ el: () => scroller, row: ROW, top: HEAD, text: true, total: () => total, ...stretch, at: (y) => indexAt(y - scroller!.getBoundingClientRect().top + scroller!.scrollTop - HEAD) });
   function rowClick(i: number, e: MouseEvent) {
+    if (pull.pulled()) return;
     cursor = i;
     if (e.ctrlKey || e.metaKey || e.shiftKey) {
       toggleSel(i, e);
       e.preventDefault();
     }
   }
-  const allLoadedSelected = $derived(visible.length > 0 && visible.every((i) => !rows[i] || selected.has(rows[i].id)));
+  // the check box in the header is "all": every result, not the rows on the screen
+  const isSel = (i: number) => !!rows[i] && selected.has(rows[i].id);
+  const every = $derived(total > 0 && (all || (total <= 1000 && selected.size >= total && Array.from({ length: total }, (_, i) => i).every(isSel))));
+  const some = $derived(!every && visible.some(isSel));
+  function selectAll() {
+    if (onall) onall();
+    else shared.selection = Object.values(rows).filter(Boolean).map((r) => r.id);
+  }
+  function headBox(e: Event) {
+    // the box shows what is selected, not what was pressed: the list of a large search takes a moment, and may not come
+    const box = e.currentTarget as HTMLInputElement;
+    if (every) shared.selection = [];
+    else selectAll();
+    box.checked = every;
+    box.indeterminate = some;
+  }
+  function pageKey(e: KeyboardEvent) {
+    if (app.view !== tab.view || !total || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || keyOf(e).toLowerCase() !== 'a' || !forPage(e)) return;
+    selectAll();
+    e.preventDefault();
+  }
 
   // ---------- columns: sort, drag to reorder, resize, remove
   let dragCol: string | null = null;
@@ -240,6 +285,7 @@
   async function keys(e: KeyboardEvent) {
     if ((e.target as HTMLElement).closest('.doc input, .doc textarea')) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      byKeys();
       cursor = Math.max(0, Math.min(total - 1, cursor + (e.key === 'ArrowDown' ? 1 : -1)));
       e.preventDefault();
       await tick();
@@ -249,6 +295,7 @@
       toggleExpand(cursor);
       e.preventDefault();
     } else if (e.key === ' ' && cursor >= 0) {
+      byKeys();
       toggleSel(cursor, e);
       e.preventDefault();
     } else if ((e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) && cursor >= 0) {
@@ -264,11 +311,14 @@
   }
 </script>
 
+<svelte:window onkeydown={pageKey} />
+
 <div class="rt" role="grid" aria-rowcount={total} aria-label="Search results" tabindex="0" onkeydown={keys}>
-  <div class="scroll" bind:this={scroller} onscroll={onScroll}>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="scroll" bind:this={scroller} onmouseleave={() => { over = -1; app.hover = null; }} onscroll={onScroll}>
     <div class="hdr" style="grid-template-columns:{gridCols}" role="row">
       <div class="hc ck" role="columnheader">
-        <input type="checkbox" aria-label="Select the rows on screen" checked={allLoadedSelected} onchange={() => { const ids = visible.map((i) => rows[i]?.id).filter((x) => x !== undefined); shared.selection = allLoadedSelected ? shared.selection.filter((x) => !ids.includes(x)) : [...new Set([...shared.selection, ...ids])]; }} />
+        <input type="checkbox" aria-label="Select all results" title={every ? 'Select nothing' : `Select all ${fmtNum(total)} results, also those further down [Ctrl+A]`} disabled={!total} checked={every} indeterminate={some} onchange={headBox} />
       </div>
       <div class="hc" role="columnheader" aria-label="Expand"></div>
       <div class="hc" role="columnheader" title="Your marks: phase colour and verdict">★</div>
@@ -301,12 +351,13 @@
         <!-- svelte-ignore a11y_interactive_supports_focus, a11y_click_events_have_key_events -->
         <div class="row" class:sel={r && selected.has(r.id)} class:cur={cursor === i} class:anchor={r && anchorId === r.id} class:exp={expanded[i] !== undefined}
           style="grid-template-columns:{gridCols};{pc ? `box-shadow: inset 4px 0 0 ${pc}` : ''}" role="row" aria-rowindex={i + 1} data-row={i}
+          onpointerdown={(e) => pull.down(e, i)} onmouseenter={() => (over = i)}
           onclick={(e) => rowClick(i, e)} ondblclick={() => toggleExpand(i)} oncontextmenu={(e) => menu(e, i)}>
           {#if r}
             <div class="c ck"><input type="checkbox" aria-label="Select row {i + 1}" checked={selected.has(r.id)} onclick={(e) => { e.stopPropagation(); toggleSel(i, e); }} /></div>
             <div class="c"><button class="ex" aria-label={expanded[i] !== undefined ? 'Collapse' : 'Expand'} aria-expanded={expanded[i] !== undefined} onclick={(e) => { e.stopPropagation(); toggleExpand(i); }}>{expanded[i] !== undefined ? '▾' : '▸'}</button></div>
             <div class="c mk" title="{m?.phase ?? ''}{m?.verdict ? ` · ${verdictOf(m.verdict)?.label}` : ''}{m?.note ? ` · note: ${m.note}` : ''}{m?.on_timeline ? ' · on the timeline' : ''}">
-              {#if m?.verdict}<span class="vd v-{m.verdict.replace(' ', '-')}">{verdictOf(m.verdict)?.icon}</span>{:else if m?.on_timeline}<span class="tl">◆</span>{/if}
+              {#if m?.verdict}<span class="vd v-{m.verdict.replace(' ', '-')}">{verdictOf(m.verdict)?.icon}</span>{/if}<AddButton row={r} />
             </div>
             <div class="c ts mono" title={r.Timestamp}>{fmtTs(r.ts, prefs.tz)}</div>
             {#each columns as c (c)}
@@ -327,7 +378,7 @@
             {/each}
             <div class="c"></div>
           {:else}
-            <div class="c loading" style="grid-column: 1 / -1">loading row {fmtNum(i + 1)}…</div>
+            <div class="c loading" style="grid-column: 1 / -1">{missing(i) ? `row ${fmtNum(i + 1)}: no answer (blocked by the antivirus, or an error)` : `loading row ${fmtNum(i + 1)}…`}</div>
           {/if}
         </div>
         {#if r && expanded[i] !== undefined}
@@ -337,7 +388,7 @@
         {/if}
       {/each}
     </div>
-    {#if total === 0 && !loading}<div class="empty">No detections match. Change the query, the filters or the time range.</div>{/if}
+    {#if total === 0 && !loading}<div class="empty">No detections match. Change the query, the filters or the time range. <HowTo id="search" label="How to search" /></div>{/if}
   </div>
 </div>
 
@@ -369,13 +420,12 @@
   .ts { color: var(--fg2); }
   .t { font-size: 12px; }
   .ex { background: none; border: 0; cursor: pointer; color: var(--fg2); font-size: 12px; padding: 2px 4px; }
-  .mk { text-align: center; padding: 0; }
+  .mk { display: flex; justify-content: flex-end; align-items: center; gap: 2px; padding: 0 4px 0 0; }
   .vd { font-weight: 800; font-size: 12px; }
   .v-malicious { color: var(--bad); }
   .v-suspicious { color: var(--amber); }
   .v-benign { color: var(--good); }
   .v-false-positive { color: var(--mut); }
-  .tl { color: var(--accent); font-size: 10px; }
   .sev { display: inline-block; min-width: 58px; text-align: center; padding: 0 5px; border-radius: 3px; font-size: 11px; font-weight: 600; line-height: 18px; }
   .pb { font-size: 10px; font-weight: 700; border-radius: 3px; padding: 1px 5px; margin-right: 5px; }
   .thr { color: var(--bad); font-weight: 600; margin-left: 7px; }

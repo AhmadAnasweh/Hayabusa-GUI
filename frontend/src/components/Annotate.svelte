@@ -1,13 +1,23 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { call } from '../lib/api';
   import { toast, app } from '../lib/state.svelte';
   let { kind, id, current = null }: { kind: string; id: string | number; current?: any } = $props();
   let tag = $state('');
   let note = $state('');
   let saving = $state(false);
+  // what was saved when it was last taken over: something typed since is never replaced (the panel is read again whenever something
+  // changes anywhere)
+  let base = { of: '', tag: '', note: '' };
   $effect(() => {
-    tag = current?.tag ?? '';
-    note = current?.note ?? '';
+    const now = { of: `${kind}|${id}`, tag: current?.tag ?? '', note: current?.note ?? '' };
+    untrack(() => {
+      if (now.of !== base.of || (tag === base.tag && note === base.note)) {
+        tag = now.tag;
+        note = now.note;
+      }
+      base = now;
+    });
   });
   async function save() {
     saving = true;

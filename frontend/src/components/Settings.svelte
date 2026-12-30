@@ -1,6 +1,6 @@
 <script lang="ts">
   // Settings: attack phases (names, colours, order, custom phases), defaults, the launcher's port.
-  import { app, prefs, saveAsDefault, resetToDefault, toast } from '../lib/state.svelte';
+  import { app, prefs, saveAsDefault, resetToDefault, toast, currentTheme } from '../lib/state.svelte';
   import { call } from '../lib/api';
   import { DEFAULT_PHASES, inkOn } from '../lib/format';
   import type { Phase } from '../lib/format';
@@ -39,6 +39,12 @@
   <div class="modal st" role="dialog" aria-modal="true" aria-label="Settings" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
     <h2>Settings</h2>
     <section>
+      <h3>Appearance</h3>
+      <div class="row"><span>Theme: <b>{prefs.themeId === 'auto' ? `same as Windows (${currentTheme().name})` : currentTheme().name}</b></span><button class="btn small" onclick={() => { app.settings = false; app.themes = true; }}>Choose a theme…</button></div>
+      <label class="inline"><input type="checkbox" bind:checked={prefs.guideButton} /> "Show me how" button in the sidebar</label>
+      <label class="inline" title="A moving picture with the steps on top of each page, until you press Got it there"><input type="checkbox" checked={!prefs.hints.off} onchange={(e) => (prefs.hints = { off: !(e.currentTarget as HTMLInputElement).checked, closed: [] })} data-testid="settings-hints" /> hints with moving pictures on the pages{#if prefs.hints.closed.length && !prefs.hints.off} <button class="btn small" onclick={() => (prefs.hints = { off: false, closed: [] })}>Show the {prefs.hints.closed.length} closed one{prefs.hints.closed.length === 1 ? '' : 's'} again</button>{/if}</label>
+    </section>
+    <section>
       <h3>Attack phases</h3>
       <p class="mut small">Order is the kill-chain order used by the timeline boxes. Colours: one for light reports, one for the dark theme. Renaming a phase does not change detections already marked with the old name.</p>
       <div class="ph">
@@ -63,7 +69,7 @@
     </section>
     <section>
       <h3>Local server</h3>
-      {#if info}<p class="small">Running at <span class="mono">{info.server?.url}</span> (127.0.0.1 only) · {info.subscribers} window(s) connected · settings in <span class="mono">{info.settings_dir}</span></p>{/if}
+      {#if info}<p class="small">Running at <span class="mono">{info.server?.url}</span> (127.0.0.1 only) · settings in <span class="mono">{info.settings_dir}</span></p>{/if}
       <p class="mut small">The port is chosen at random at each start unless you set a fixed one here (takes effect at the next start). A fixed port lets you bookmark the address; you still sign in by starting Hayabusa GUI.</p>
       <div class="row">
         <input type="number" min="1024" max="65535" placeholder="random" bind:value={port} style="width:110px" aria-label="Fixed port" />

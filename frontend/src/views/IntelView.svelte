@@ -113,7 +113,11 @@
     }
   }
   async function stop() {
-    await call('intel.stop');
+    try {
+      await call('intel.stop');
+    } catch (e) {
+      return toast(String(e), 'error');
+    }
     toast('Stopping after the current request…');
   }
   async function rerunRules() {

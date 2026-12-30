@@ -1,7 +1,7 @@
 <script lang="ts">
   import { call } from '../lib/api';
-  import { app, toast, prefs, shared } from '../lib/state.svelte';
-  import { SEV, fmtTs, fmtBytes } from '../lib/format';
+  import { app, toast, prefs, shared, hasRange } from '../lib/state.svelte';
+  import { SEV, rangeText, fmtBytes } from '../lib/format';
 
   let useRange = $state(true);
   let minLevel = $state(2);
@@ -53,7 +53,7 @@
   <h2>Export</h2>
   <div class="panel">
     <div class="row">
-      <label class="inline"><input type="checkbox" bind:checked={useRange} disabled={shared.range.from === null} /> selected range only {#if shared.range.from !== null}<span class="mut small">({fmtTs(shared.range.from, prefs.tz, false)} → {fmtTs(shared.range.to, prefs.tz, false)})</span>{/if}</label>
+      <label class="inline"><input type="checkbox" bind:checked={useRange} disabled={!hasRange()} /> selected range only {#if hasRange()}<span class="mut small">({rangeText(shared.range, prefs.tz)})</span>{/if}</label>
       <label class="inline" title="Lowest severity in reports (CSV/JSON always include all detections)">Report severity from <select bind:value={minLevel}>{#each [1, 2, 3, 4, 5] as n}<option value={n}>{SEV[n].name}</option>{/each}</select></label>
       <label class="inline" title="HTML: append the raw events cited by the narrative. JSON: include up to 5,000 raw events."><input type="checkbox" bind:checked={includeEvents} /> include source events</label>
       <input type="text" placeholder="Report title (optional)" bind:value={title} style="width:260px" />

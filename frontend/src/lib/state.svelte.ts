@@ -1,9 +1,10 @@
 import { untrack, getContext } from 'svelte';
 import type { Tz, Phase } from './format';
 import { DEFAULT_PHASES, setSevTheme, tzOffsetMin } from './format';
-import { call, cachedCall, cachePeek, connectEvents, invalidate, ORIGIN, net, session, callOnUnload, avBlocks, BLOCKED_MSG } from './api';
+import { call, cachedCall, cachePeek, connectEvents, invalidate, ORIGIN, net, session, shownCase, callOnUnload, avBlocks, BLOCKED_MSG } from './api';
 import type { ServerEvent } from './api';
 import type { TemplateId } from './timeline';
+import { resolveTheme, themeById, DEFAULT_THEME } from './themes';
 
 // ======================================================================= pages
 
@@ -109,7 +110,10 @@ export const viewLabel = (v: View) => VIEWS.find((x) => x.id === v)?.label ?? v;
 
 /** Settings of the whole application (all cases), kept by the server: survive restarts, shared by windows. */
 export const prefs = $state({
+  /** the base of the chosen theme: which severity, phase and protocol colours apply (set by applyTheme) */
   theme: 'dark' as 'dark' | 'light',
+  /** the chosen theme (lib/themes.ts), or "auto": Windows 11 light / dark as Windows is set */
+  themeId: DEFAULT_THEME,
   tz: 'utc' as Tz,
   phases: DEFAULT_PHASES.map((p) => ({ ...p })) as Phase[],
   /** query history of the Search page, newest first */
@@ -119,13 +123,30 @@ export const prefs = $state({
   popular: {} as Record<string, number>,
   /** default columns of the Search results */
   columns: ['Level', 'Computer', 'RuleTitle', 'EventID', 'MitreTactics', 'Details'] as string[],
-  exportOpts: { theme: 'light' as 'light' | 'dark', width: 880, hosts: true, tz: 'utc' as Tz, redact: false, title: 'Attack timeline', notes: true },
+  exportOpts: { theme: 'light' as 'light' | 'dark', width: 880, hosts: true, tz: 'utc' as Tz, redact: false, title: 'Attack timeline', notes: true, custom: true },
+  /** the timeline graphic on screen uses the width of its panel (images keep the width set for them) */
+  fitTimeline: true,
+  /** the "How to" button in the corner of every page */
+  guideButton: true,
+  /** the hint with a moving picture on top of every page: the pages on which it was closed, or none at all */
+  hints: { off: false, closed: [] as string[] },
   /** show the malware name of antivirus detections next to the rule title (every list, the timeline graphic) */
   threats: true,
   windows: {} as Record<string, { x: number; y: number; w: number; h: number }>,
   lastCase: '',
   onboarded: false,
 });
+
+// The selection and the marks are plain values that are always replaced, never changed in place. "Select all" can mean hundreds of
+// thousands of detections: with a reactive wrapper around every one of 200,000, each click stopped the page for a third of a second
+// and each movement of the mouse over the chart for 0.15 s.
+let selection = $state.raw<number[]>([]);
+/** the page on which it was made */
+let selectedOn = '';
+let marks = $state.raw<Record<number, MarkRow>>({});
+const _selected = $derived(new Set(selection));
+/** The selected detections as a set: the same one for every list and chart that shows them. */
+export const selected = () => _selected;
 
 /** State of the open case, kept by the server in the case: time range, search, selection, page settings. */
 export const shared = $state({
@@ -144,7 +165,8 @@ export const shared = $state({
     dataView: 'alerts' as 'alerts' | 'events',
   },
   /** selected detections (any page) */
-  selection: [] as number[],
+  get selection(): number[] { return selection; },
+  set selection(ids: number[]) { selection = ids; selectedOn = app.view; },
   inv: {
     layout: 'vertical' as TemplateId,
     scale: 'ordinal' as 'ordinal' | 'time',
@@ -161,7 +183,8 @@ export const shared = $state({
 export interface MarkRow { alert_id: number; phase: string | null; verdict: string | null; note: string | null; on_timeline: number; label: string | null; pin: number | null; tie: number | null; grp: string | null }
 export const inv = $state({
   rev: 0,
-  marks: {} as Record<number, MarkRow>,
+  get marks(): Record<number, MarkRow> { return marks; },
+  set marks(m: Record<number, MarkRow>) { marks = m; },
   manual: [] as any[],
   /** notes of the phase boxes on the timeline */
   boxes: {} as Record<string, string>,
@@ -172,6 +195,20 @@ export const app = $state({
   view: 'case' as View,
   status: null as any,
   toast: null as { kind: 'info' | 'error' | 'ok'; text: string; action?: { label: string; run: () => void } } | null,
+  /** the very small message at the bottom centre: "Added to the timeline" */
+  note: null as null | { text: string; undo?: () => void; n: number },
+  /** goes up when the colours changed (canvases and graphs read them from the page when they draw) */
+  themeRev: 0,
+  /** the themes gallery is open */
+  themes: false,
+  /** the help panel: the guide it shows ("" = the list), null = closed */
+  guide: null as string | null,
+  /** ... opened in its larger form, from the start page (its list is a gallery then); smaller again when it is closed */
+  guideBig: false,
+  /** detections being pulled over the timeline (they are added where the mouse is let go) */
+  carry: null as null | { n: number; x: number; y: number; over: boolean },
+  /** the detection under the mouse, on any page (for the A key) */
+  hover: null as null | { id: number; row: any },
   onboarding: false,
   /** this tab's sign-in is no longer valid (Hayabusa GUI was restarted) */
   sessionEnded: false,
@@ -203,13 +240,31 @@ export const tzNow = () => prefs.tz;
 
 // ======================================================================= theme, time zone, toasts
 
+const windowsDark = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : null;
+/** The theme on screen now ("auto" resolved). */
+export const currentTheme = () => resolveTheme(prefs.themeId, windowsDark?.matches ?? true);
+let applied = '';
 export function applyTheme() {
-  document.documentElement.dataset.theme = prefs.theme;
-  setSevTheme(prefs.theme);
+  const t = currentTheme();
+  if (prefs.theme !== t.base) prefs.theme = t.base;
+  if (applied === t.id) return;
+  applied = t.id;
+  const el = document.documentElement;
+  el.dataset.theme = t.base;
+  el.dataset.skin = t.id;
+  for (const [k, v] of Object.entries(t.vars)) el.style.setProperty(k, v);
+  setSevTheme(t.base);
+  untrack(() => app.themeRev++);
 }
-export function setTheme(t: 'dark' | 'light') {
-  prefs.theme = t;
+windowsDark?.addEventListener('change', () => prefs.themeId === 'auto' && applyTheme());
+export function setTheme(id: string) {
+  if (id !== 'auto' && !themeById(id)) return;
+  prefs.themeId = id;
   applyTheme();
+}
+/** T: the light or dark partner of the theme on screen. */
+export function flipTheme() {
+  setTheme(currentTheme().pair);
 }
 export function setTz(t: Tz) {
   prefs.tz = t;
@@ -223,19 +278,46 @@ export function toast(text: string, kind: 'info' | 'error' | 'ok' = 'info', acti
   toastTimer = setTimeout(() => (app.toast = null), kind === 'error' ? 9000 : action ? 7000 : 4000);
 }
 
+let noteN = 0;
+let noteTimer: ReturnType<typeof setTimeout> | undefined;
+/** The very small message at the bottom centre (something went on or off the timeline). Gone after two seconds. */
+export function tinyNote(text: string, undo?: () => void) {
+  app.note = { text, undo, n: ++noteN };
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => (app.note = null), 2200);
+}
+
+const _caseDir = $derived(app.status?.case?.dir ?? '');
+/** The folder of the open case. Effects that depend on it run when another case opens, not at every status poll. */
+export const caseDir = () => _caseDir;
+const _health = $derived(app.status?.case?.health ?? null);
+/** Whether the raw events of the case were read (see the notice on the pages that need them). */
+export const caseHealth = () => _health;
+/** What to press for them, in the notice above the page. */
+export const readHint = () => (_health?.no_detections ? 'Press "Analyse again…" above.' : 'Press "Read the events now" above.');
+
+let lastStatus = '';
 export async function refreshStatus() {
   try {
     const wasRunning = !!app.status?.progress?.running;
     const wasIntel = !!app.status?.intel?.running;
     const prevCase = app.status?.case?.dir ?? '';
-    app.status = await call('status');
+    const next = await call('status');
+    // the same answer as last time is not a change: a new object here made every page that looks at the status run its
+    // effects again, and the timeline reloaded and redrew itself every 3 seconds
+    const s = JSON.stringify(next);
+    if (s !== lastStatus || !app.status) {
+      lastStatus = s;
+      app.status = next;
+      shownCase.dir = next.case?.dir ?? '';
+    }
     app.online = true;
     // an analysis (or a threat-intel lookup, which writes alerts) just finished: every page reloads its data
     if ((wasRunning && !app.status?.progress?.running) || (wasIntel && !app.status?.intel?.running)) app.dataVersion++;
     const d = app.status?.discover;
     app.indexing = d && !d.ready && d.state?.running ? { done: d.state.done, total: d.state.total, phase: d.state.phase } : null;
     const dir = app.status?.case?.dir ?? '';
-    if (dir !== prevCase) await onCaseChanged(dir);
+    if (dir !== prevCase) await onCaseChanged(dir, prevCase);
   } catch (e) {
     app.online = false;
   }
@@ -262,6 +344,16 @@ export function peek<T = any>(method: string, params: unknown = null): T | undef
   return live ? undefined : cachePeek<T>(key);
 }
 
+/**
+ * The status (acknowledged, escalated, false positive) that was given to alert groups in this window since the data was loaded. The Alerts
+ * page and the alerts of a device show the same groups, and each has its own copy of them; when the data is read again it is in there.
+ */
+let triages = $state.raw<{ of: number; by: Record<string, string | null> }>({ of: -1, by: {} });
+export const triaged = {
+  get: (key: string, loaded: string | null | undefined): string | null => (triages.of === app.dataVersion && key in triages.by ? triages.by[key] : loaded ?? null),
+  set: (key: string, status: string | null) => (triages = { of: app.dataVersion, by: { ...(triages.of === app.dataVersion ? triages.by : {}), [key]: status } }),
+};
+
 /** Wait for the detections index (built in the background after an analysis or when an old case opens). */
 export async function discover<T = any>(method: string, params: unknown = null): Promise<T> {
   for (;;) {
@@ -272,7 +364,8 @@ export async function discover<T = any>(method: string, params: unknown = null):
     } catch (e: any) {
       if (e?.code !== 'indexing') throw e;
       const m = /\((\d+)% of (\d+)/.exec(String(e.message));
-      app.indexing = { done: m ? Number(m[1]) : 0, total: m ? Number(m[2]) : 0, phase: 'building' };
+      // the message says how many percent of how many: taken for a number of detections, the header jumped between 0 % and the real value
+      app.indexing = { done: m ? Math.round((Number(m[1]) / 100) * Number(m[2])) : 0, total: m ? Number(m[2]) : 0, phase: 'building' };
       await new Promise((r) => setTimeout(r, 700));
     }
   }
@@ -318,9 +411,13 @@ export function go(view: View, params?: Record<string, any>, opts: { newTab?: bo
     s.version++;
     s.detail = null;
   }
+  // An event that was only clicked on another page is no selection here: Search said "1 selected", and nobody had selected anything on it
+  if (view === 'search' && app.view !== 'search' && selectedOn !== 'search' && selection.length === 1) shared.selection = [];
   s.mounted = true;
   s.used = Date.now();
   app.view = view;
+  // back on a timeline where the details of an event are open: it is the selected one again
+  if ((view === 'timeline' || view === 'custom') && !selection.length && s.detail?.type === 'alert') shared.selection = [s.detail.id];
   if (opts.title) s.title = opts.title;
   if (!app.detached) {
     shared.lastView = view;
@@ -394,6 +491,9 @@ export function setRange(from: number | null, to: number | null, preset = '') {
   if (from !== null && to !== null && to < from) [from, to] = [to, from];
   shared.range = { from: from === null ? null : Math.floor(from), to: to === null ? null : Math.ceil(to), preset };
 }
+
+/** Whether a time range is set: it may have only a start, or only an end ("start → 2026-11-06"). */
+export const hasRange = () => shared.range.from !== null || shared.range.to !== null;
 
 /** The standard right-click menu for one field value (tables, detail panel, lists). */
 export function valueMenu(e: MouseEvent, field: string, value: unknown, opts: { kind?: 'alerts' | 'events'; extra?: MenuItem[] } = {}) {
@@ -487,38 +587,56 @@ export function ask(title: string, opts: { text?: string; value?: string; placeh
 
 // ======================================================================= undo / redo of investigation changes
 
+// A mark can take seconds while an analysis writes. So changes reach the case in the order in which they were made, and an undo
+// pressed while one is still on its way means that one (it used to take back the change before it, or to find nothing).
+let line: Promise<unknown> = Promise.resolve();
+function inOrder<T>(f: () => Promise<T>): Promise<T> {
+  const p = line.then(f);
+  line = p.catch(() => {});
+  return p;
+}
+const onTheWay = new Set<Promise<unknown>>();
+function change<T>(f: () => Promise<T>): Promise<T> {
+  const p = f();
+  onTheWay.add(p);
+  void p.catch(() => {}).finally(() => onTheWay.delete(p));
+  return p;
+}
 /** Run an investigation change and keep how to undo it (Ctrl+Z / Ctrl+Y). */
-export async function invChange(label: string, method: string, params: any): Promise<any> {
-  const r = await call(method, params);
+export const invChange = (label: string, method: string, params: any): Promise<any> => change(() => changeNow(label, method, params));
+async function changeNow(label: string, method: string, params: any): Promise<any> {
+  const dir = app.status?.case?.dir;
+  const r = await inOrder(() => call(method, { ...params, _case: dir }));
   await loadInv();
+  if (app.status?.case?.dir !== dir) return r; // another case is open by now: its steps are its own
   const before = r.before;
   if (method === 'inv.reset' || method === 'inv.box_note') {
-    pushFlip(label, r);
+    pushFlip(label, r, dir);
   } else if (method === 'inv.manual_delete') {
     const state = before;
     const id = params.id;
-    pushUndo(label, async () => { await call('inv.restore', { manual: [{ id, state }] }); }, async () => { await call('inv.manual_delete', { id }); });
+    pushUndo(label, async () => { await call('inv.restore', { manual: [{ id, state }], _case: dir }); }, async () => { await call('inv.manual_delete', { id, _case: dir }); });
   } else if (method === 'inv.manual_set') {
     const id = r.id;
     let redoState: any = null;
     pushUndo(
       label,
       async () => {
-        const u = await call('inv.restore', { manual: [{ id, state: before ?? null }] });
+        const u = await call('inv.restore', { manual: [{ id, state: before ?? null }], _case: dir });
         redoState = u.manual_before?.[0]?.state ?? null;
       },
-      async () => { await call('inv.restore', { manual: [{ id, state: redoState }] }); },
+      async () => { await call('inv.restore', { manual: [{ id, state: redoState }], _case: dir }); },
     );
   } else if (Array.isArray(before)) {
     let items = before;
     pushUndo(
       label,
       async () => {
-        const u = await call('inv.restore', { items });
+        const u = await call('inv.restore', { items, _case: dir });
         items = u.before;
       },
       async () => {
-        const u = await call('inv.restore', { items });
+        const u = await call('inv.restore', { items, _case: dir });
         items = u.before;
       },
     );
@@ -527,55 +645,67 @@ export async function invChange(label: string, method: string, params: any): Pro
   return r;
 }
 /** Several investigation changes as one (all or none) and one undo step: moving or deleting many entries together. */
-export async function invBatch(label: string, calls: { method: string; params: any }[]) {
+export async function invBatch(label: string, calls: { method: string; params: any }[]): Promise<void> {
   if (!calls.length) return;
-  const r = await call('inv.batch', { calls });
-  await loadInv();
-  pushFlip(label, r);
+  await change(async () => {
+    const dir = app.status?.case?.dir;
+    const r = await inOrder(() => call('inv.batch', { calls, _case: dir }));
+    await loadInv();
+    if (app.status?.case?.dir === dir) pushFlip(label, r, dir);
+  });
 }
 /** An undo step that puts back the states an answer carries; what that replaces is the redo. */
-function pushFlip(label: string, r: any) {
+function pushFlip(label: string, r: any, dir: string | undefined) {
   let back = { items: r.before ?? [], manual: r.manual_before ?? [], boxes: r.boxes_before ?? [] };
   const flip = async () => {
-    const u = await call('inv.restore', back);
+    const u = await call('inv.restore', { ...back, _case: dir });
     back = { items: u.before, manual: u.manual_before, boxes: u.boxes_before };
   };
   pushUndo(label, flip, flip);
 }
+/** "Undo" in a message means the change that the message is about: it goes when that is no longer the last one. */
+function withdrawUndo() {
+  if (app.toast?.action?.label === 'Undo') app.toast = null;
+  if (app.note?.undo) app.note = null;
+}
 function pushUndo(label: string, undo: () => Promise<void>, redo: () => Promise<void>) {
+  withdrawUndo();
   app.undo = [...app.undo.slice(-49), { label, undo, redo }];
   app.redo = [];
 }
-export async function undo() {
-  const u = app.undo[app.undo.length - 1];
-  if (!u) return toast('Nothing to undo');
-  app.undo = app.undo.slice(0, -1);
-  try {
-    await u.undo();
-    app.redo = [...app.redo, u];
+let steps: Promise<unknown> = Promise.resolve();
+/** One step back or forward. Pressed quickly, the steps follow one another; one that was refused stays, to be tried again. */
+function step(from: 'undo' | 'redo'): Promise<void> {
+  const made = [...onTheWay];
+  const p = steps.then(async () => {
+    await Promise.allSettled(made);
+    const u = app[from][app[from].length - 1];
+    if (!u) return toast(`Nothing to ${from}`);
+    const dir = app.status?.case?.dir;
+    app[from] = app[from].slice(0, -1);
+    withdrawUndo();
+    try {
+      await inOrder(u[from]);
+    } catch (e) {
+      if (app.status?.case?.dir === dir) app[from] = [...app[from], u];
+      return toast(String(e), 'error');
+    }
     await loadInv();
-    toast(`Undone: ${u.label}`, 'ok');
-  } catch (e) {
-    toast(String(e), 'error');
-  }
+    if (app.status?.case?.dir !== dir) return;
+    const to = from === 'undo' ? 'redo' : 'undo';
+    app[to] = [...app[to], u];
+    toast(`${from === 'undo' ? 'Undone' : 'Redone'}: ${u.label}`, 'ok');
+  });
+  steps = p.catch(() => {});
+  return p;
 }
-export async function redo() {
-  const u = app.redo[app.redo.length - 1];
-  if (!u) return toast('Nothing to redo');
-  app.redo = app.redo.slice(0, -1);
-  try {
-    await u.redo();
-    app.undo = [...app.undo, u];
-    await loadInv();
-    toast(`Redone: ${u.label}`, 'ok');
-  } catch (e) {
-    toast(String(e), 'error');
-  }
-}
+export const undo = () => step('undo');
+export const redo = () => step('redo');
 
 // ======================================================================= investigation data
 
 let invLoading: Promise<void> | null = null;
+let invAgain = false;
 export function loadInv(): Promise<void> {
   if (!app.status?.case) {
     inv.marks = {};
@@ -584,17 +714,23 @@ export function loadInv(): Promise<void> {
     inv.loaded = false;
     return Promise.resolve();
   }
+  // One is on its way. It may have been read before the change that asks now (A pressed on two alerts quickly), so the marks are
+  // read once more after it; everybody waits for that.
+  invAgain = true;
   if (invLoading) return invLoading;
   invLoading = (async () => {
     try {
-      const r = await call('inv.list');
-      const m: Record<number, MarkRow> = {};
-      for (const x of r.marks) m[x.alert_id] = x;
-      inv.marks = m;
-      inv.manual = r.manual;
-      inv.boxes = Object.fromEntries((r.boxes ?? []).map((b: any) => [b.phase, b.note]));
-      inv.rev = r.rev;
-      inv.loaded = true;
+      while (invAgain) {
+        invAgain = false;
+        const r = await call('inv.list');
+        const m: Record<number, MarkRow> = {};
+        for (const x of r.marks) m[x.alert_id] = x;
+        inv.marks = m;
+        inv.manual = r.manual;
+        inv.boxes = Object.fromEntries((r.boxes ?? []).map((b: any) => [b.phase, b.note]));
+        inv.rev = r.rev;
+        inv.loaded = true;
+      }
     } catch (e) {
       toast(String(e), 'error');
     } finally {
@@ -613,12 +749,20 @@ const pending: Record<Scope, Record<string, unknown>> = { global: {}, case: {} }
 /** keys of `prefs` that live in this window only */
 const LOCAL_ONLY = new Set<string>([]);
 
-function flush(scope: Scope) {
+function flush(scope: Scope, tries = 0) {
   const patch = pending[scope];
   pending[scope] = {};
   if (!Object.keys(patch).length) return;
   if (scope === 'case' && !app.status?.case) return;
-  call('ui.set', { scope, patch }).catch(() => {});
+  const dir = app.status?.case?.dir;
+  call('ui.set', { scope, patch }).catch((e) => {
+    // Not saved: again a little later (what was changed meanwhile counts). Not when an antivirus blocked it, which would only
+    // raise its alert once more, and never into another case.
+    if (e?.code === 'blocked' || session.ended || tries >= 5 || (scope === 'case' && app.status?.case?.dir !== dir)) return;
+    pending[scope] = { ...patch, ...pending[scope] };
+    clearTimeout(timers[scope]);
+    timers[scope] = setTimeout(() => flush(scope, tries + 1), 2000);
+  });
 }
 
 function watch(scope: Scope, obj: Record<string, any>) {
@@ -640,10 +784,16 @@ function watch(scope: Scope, obj: Record<string, any>) {
   });
 }
 
+/** Stored settings over the factory ones: what an older version (or another program) left out has its default. */
+function withDefaults(def: any, v: any): any {
+  const plain = (x: any) => x !== null && typeof x === 'object' && !Array.isArray(x);
+  if (!plain(def) || !plain(v)) return v;
+  return { ...structuredClone(def), ...Object.fromEntries(Object.entries(v).map(([k, x]) => [k, x === null && def[k] !== null && k in def ? structuredClone(def[k]) : withDefaults(def[k], x)])) };
+}
 function applyPatch(scope: Scope, obj: Record<string, any>, patch: Record<string, any>, factory: Record<string, any>) {
   for (const [k, v] of Object.entries(patch ?? {})) {
     if (!(k in factory)) continue;
-    const val = v === null || v === undefined ? structuredClone(factory[k]) : v;
+    const val = v === null || v === undefined ? structuredClone(factory[k]) : withDefaults(factory[k], v);
     lastSent[scope][k] = JSON.stringify(val);
     obj[k] = val;
   }
@@ -652,14 +802,20 @@ function applyPatch(scope: Scope, obj: Record<string, any>, patch: Record<string
 const FACTORY_PREFS = structuredClone($state.snapshot(prefs));
 const FACTORY_SHARED = structuredClone($state.snapshot(shared));
 /** Settings that "Default" resets (data such as history, saved searches and window positions stays). */
-const DEFAULT_GLOBAL_KEYS = ['theme', 'tz', 'phases', 'columns', 'exportOpts', 'threats'];
+const DEFAULT_GLOBAL_KEYS = ['theme', 'themeId', 'tz', 'phases', 'columns', 'exportOpts', 'threats', 'fitTimeline', 'guideButton'];
 const DEFAULT_CASE_KEYS = ['range', 'search', 'selection', 'inv', 'pages'];
 
-/** Load both scopes from the server (start, case change, reconnect). */
-async function loadUi(caseOnly = false) {
+/** Load both scopes from the server (start, case change, reconnect). The answer: the number of the last change in them. */
+async function loadUi(caseOnly = false): Promise<number> {
   const r = await call('ui.get');
+  const seq = Number(r.seq ?? 0);
+  inUi.case = seq;
+  if (!caseOnly) inUi.global = seq;
   if (!caseOnly) {
     const g: Record<string, any> = { ...structuredClone(FACTORY_PREFS), ...(r.global ?? {}) };
+    // settings from before there were themes: the look that was chosen then
+    if (!r.global?.themeId && r.global?.theme) g.themeId = r.global.theme === 'light' ? 'classic-light' : 'classic-dark';
+    g.exportOpts = { ...structuredClone(FACTORY_PREFS.exportOpts), ...(g.exportOpts ?? {}) };
     applyPatch('global', prefs, g, FACTORY_PREFS);
     applyTheme();
   }
@@ -670,37 +826,58 @@ async function loadUi(caseOnly = false) {
   c.inv.list = { ...structuredClone(FACTORY_SHARED.inv.list), ...(c.inv.list ?? {}) };
   applyPatch('case', shared, c, FACTORY_SHARED);
   app.uiLoaded = true;
+  return seq;
 }
 
 /** "Save as default": the current settings become the baseline that "Default" returns to. */
 export async function saveAsDefault() {
   const snap = (keys: string[], o: any) => Object.fromEntries(keys.map((k) => [k, $state.snapshot(o[k])]));
-  await call('ui.save_default', { global: snap(DEFAULT_GLOBAL_KEYS, prefs), case: snap(DEFAULT_CASE_KEYS, shared) });
+  try {
+    await call('ui.save_default', { global: snap(DEFAULT_GLOBAL_KEYS, prefs), case: snap(DEFAULT_CASE_KEYS, shared) });
+  } catch (e) {
+    return toast(String(e), 'error');
+  }
   toast('Saved as default: "Default" returns to these settings', 'ok');
 }
 /** "Default": back to the last saved defaults (factory settings when none were saved). Marks are kept. */
 export async function resetToDefault() {
-  const r = await call('ui.get');
+  let r: any;
+  try {
+    r = await call('ui.get');
+  } catch (e) {
+    return toast(String(e), 'error');
+  }
   const d = r.defaults;
   const g = d?.global ?? {};
   const c = d?.case ?? {};
+  if (!g.themeId && g.theme) g.themeId = g.theme === 'light' ? 'classic-light' : 'classic-dark';
   for (const k of DEFAULT_GLOBAL_KEYS) (prefs as any)[k] = structuredClone(g[k] ?? (FACTORY_PREFS as any)[k]);
   for (const k of DEFAULT_CASE_KEYS) (shared as any)[k] = structuredClone(c[k] ?? (FACTORY_SHARED as any)[k]);
   applyTheme();
   toast(d ? `Back to the defaults saved ${String(d.saved ?? '').slice(0, 16).replace('T', ' ')}. Your marks and notes are kept.` : 'No saved defaults yet: back to the factory settings. Your marks and notes are kept.', 'ok');
 }
 
-async function onCaseChanged(dir: string) {
+async function onCaseChanged(dir: string, before: string) {
+  // what was on its way belongs to the case before
+  clearTimeout(timers.case);
+  pending.case = {};
   invalidate();
   app.undo = [];
   app.redo = [];
   for (const s of Object.values(slots)) {
     s.detail = null;
     s.mounted = s.view === app.view;
+    // The page on screen starts afresh at once, too: its rows are of the case before, and a key pressed now would count for the
+    // new one. (Not the page on which cases are opened.)
+    if (before && s.view !== 'case') {
+      s.params = {};
+      s.version++;
+    }
   }
   if (dir) {
     prefs.lastCase = dir;
-    await loadUi(true).catch(() => {});
+    // unreadable: the factory view of this case, not the filters of the one before
+    await loadUi(true).catch(() => applyPatch('case', shared, structuredClone(FACTORY_SHARED), FACTORY_SHARED));
     await loadInv();
   } else {
     inv.marks = {};
@@ -711,12 +888,26 @@ async function onCaseChanged(dir: string) {
   app.dataVersion++;
 }
 
+// The server numbers its changes. `known`: the last one that this window has seen or loaded; `inUi`: the last one that is in
+// the settings it loaded (an older one that arrives late must not bring back what was there before).
+let known = 0;
+const inUi: Record<Scope, number> = { global: 0, case: 0 };
+async function resync() {
+  invalidate();
+  const n = await loadUi().catch(() => 0);
+  await refreshStatus();
+  await loadInv();
+  known = Math.max(known, n);
+  app.dataVersion++;
+}
 let invTimer: ReturnType<typeof setTimeout> | undefined;
 function onEvent(e: ServerEvent) {
   const mine = e.origin === ORIGIN;
+  if (e.type === 'hello' && Number(e.seq ?? 0) > known) resync(); // something happened while this window was not connected
+  known = Math.max(known, Number(e.seq ?? 0));
   switch (e.type) {
     case 'ui':
-      if (!mine) {
+      if (!mine && Number(e.seq ?? Infinity) > inUi[e.scope as Scope]) {
         if (e.scope === 'global') {
           applyPatch('global', prefs, e.patch, FACTORY_PREFS);
           applyTheme();
@@ -788,13 +979,29 @@ export async function startApp() {
       callOnUnload('ui.set', { scope, patch });
     }
   });
-  try {
-    await loadUi();
-  } catch {
+  // Listen first, load afterwards: a change made while this window starts would be missed otherwise. What arrives before the
+  // state is there waits for it.
+  let early: ServerEvent[] | null = [];
+  connectEvents((e) => { if (early) early.push(e); else onEvent(e); });
+  let loaded = false;
+  for (let i = 0; i < 4 && !loaded; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 400));
+    try {
+      known = await loadUi();
+      loaded = true;
+    } catch {
+      /* the server is busy, or an antivirus blocked the answer: once more */
+    }
+  }
+  if (!loaded) {
+    // go on with the factory settings, but count them as known: only what is changed from here on is saved, or the first
+    // change would write them over everything that is stored
+    for (const [scope, obj] of [['global', prefs], ['case', shared]] as const) for (const k of Object.keys(obj)) lastSent[scope][k] = JSON.stringify((obj as any)[k]);
     app.uiLoaded = true;
+    toast('Your settings could not be read. They are kept; this window uses the factory settings for now.', 'error');
   }
   applyTheme();
-  app.onboarding = !prefs.onboarded && !app.detached;
+  app.onboarding = loaded && !prefs.onboarded && !app.detached;
   await refreshStatus();
   // the case that was open last time, again
   if (!app.status?.case && prefs.lastCase && (app.status?.recent ?? []).some((d: string) => d.toLowerCase() === prefs.lastCase.toLowerCase())) {
@@ -807,17 +1014,14 @@ export async function startApp() {
     }
   }
   if (app.status?.case) {
-    if (!h) go(shared.lastView && shared.lastView !== 'case' ? shared.lastView : 'search');
-    else go(app.view);
+    // the page of the address, or one that was picked while everything was loading; else the page of last time
+    const now = /^#\/(\w+)/.exec(location.hash)?.[1];
+    if (now && VIEWS.some((v) => v.id === now)) go(now as View);
+    else go(shared.lastView && shared.lastView !== 'case' ? shared.lastView : 'search');
   } else go('case');
-  connectEvents(onEvent, async () => {
-    // reconnected (server restarted or the network blinked): reload everything that may have changed
-    invalidate();
-    await loadUi().catch(() => {});
-    await refreshStatus();
-    await loadInv();
-    app.dataVersion++;
-  });
+  const waiting = early;
+  early = null;
+  waiting.forEach(onEvent);
   if (app.detached) trackWindowGeometry(`${app.detached.view}-${app.detached.panel}`);
 }
 

@@ -35,7 +35,15 @@ export interface Entry {
   count?: number;
   ids?: number[];
   tsEnd?: number;
+  /** a custom event: what the analyst wrote down besides title, host, phase and note */
+  fields?: CustomFields;
+  /** when the custom event was added */
+  created?: string;
 }
+export interface CustomFields { level?: number; user?: string; command?: string; ip?: string; source?: string }
+/** How a custom event is named wherever it could be taken for something from the logs. */
+export const CUSTOM = 'Custom event';
+export const CUSTOM_LONG = 'Custom event: added manually by the analyst. It is not from the log files, and no detection is behind it.';
 
 export function entriesFrom(t: { alerts: any[]; manual: any[] }): Entry[] {
   const out: Entry[] = [];
@@ -47,7 +55,7 @@ export function entriesFrom(t: { alerts: any[]; manual: any[] }): Entry[] {
     });
   }
   for (const m of t.manual ?? []) {
-    out.push({ key: `m${m.id}`, kind: 'manual', id: m.id, ts: m.ts, title: m.title, host: m.host ?? '', phase: m.phase, verdict: null, note: m.note, pin: m.pin, tie: m.tie, grp: m.grp, label: null });
+    out.push({ key: `m${m.id}`, kind: 'manual', id: m.id, ts: m.ts, title: m.title, host: m.host ?? '', phase: m.phase, verdict: null, note: m.note, pin: m.pin, tie: m.tie, grp: m.grp, label: null, fields: m.fields ?? undefined, created: m.created, level: m.fields?.level, users: m.fields?.user ? [m.fields.user] : undefined });
   }
   return out;
 }
@@ -250,6 +258,8 @@ export interface Opts {
   redact: boolean;
   title: string;
   notes: boolean;
+  /** custom events say that they are */
+  custom: boolean;
   /** show the malware name of antivirus detections */
   threats: boolean;
   /** notes of the phase boxes, by phase name */
@@ -342,7 +352,8 @@ function legendItem(phases: Phase[], used: string[], o: Opts, p: Palette, y: num
 export function layout(input: Entry[], o: Opts, phases: Phase[]): Layout {
   const p = PALETTES[o.theme];
   const red = o.redact ? makeRedactor(input) : (s: string) => s;
-  const es = sortEntries(input).map((e) => ({ ...e, title: red(e.title), host: red(e.host), note: e.note ? red(e.note) : e.note, threat: o.threats ? e.threat : null }));
+  const es = sortEntries(input).map((e) => ({ ...e, title: red(e.title), host: red(e.host), note: e.note ? red(e.note) : e.note, threat: o.threats ? e.threat : null,
+    fields: e.fields ? { ...e.fields, ...(e.fields.user ? { user: red(e.fields.user) } : {}), ...(e.fields.command ? { command: red(e.fields.command) } : {}), ...(e.fields.ip ? { ip: red(e.fields.ip) } : {}), ...(e.fields.source ? { source: red(e.fields.source) } : {}) } : undefined }));
   o = { ...o, boxNotes: o.notes ? Object.fromEntries(Object.entries(o.boxNotes ?? {}).map(([k, v]) => [k, red(v)])) : {} };
   const W = Math.max(520, Math.round(o.width));
   const items: Item[] = [];
@@ -352,7 +363,11 @@ export function layout(input: Entry[], o: Opts, phases: Phase[]): Layout {
   const usedPhases = phases.map((x) => x.name).filter((n) => es.some((e) => e.phase === n));
   if (es.some((e) => e.phase && !usedPhases.includes(e.phase))) for (const e of es) if (e.phase && !usedPhases.includes(e.phase)) usedPhases.push(e.phase);
   if (!es.length) {
-    items.push({ key: 'empty', x: 0, y: top, w: W, h: 80, shapes: [{ t: 'text', x: W / 2, y: 40, text: 'Nothing on the timeline yet. Right-click a detection and mark a phase, or add an entry.', size: 13, fill: p.mut, anchor: 'middle' }] });
+    items.push({ key: 'empty', x: 0, y: top, w: W, h: 80, shapes: [
+      { t: 'text', x: W / 2, y: 32, text: 'Nothing on the timeline yet', size: 14, fill: p.mut, anchor: 'middle' },
+      // only where it fits: half a window has less room than the sentence needs
+      ...(W >= 560 ? [{ t: 'text' as const, x: W / 2, y: 54, text: 'Right-click an alert and choose "Add to timeline", or add a custom event.', size: 13, fill: p.mut, anchor: 'middle' as const }] : []),
+    ] });
     return { width: W, height: top + 100, items, bg: p.bg };
   }
   if (o.layout === 'horizontal') return horizontal(es, o, p, phases, W, top, items, usedPhases);
@@ -375,8 +390,12 @@ function entryText(e: Entry, o: Opts) {
   if (o.hosts && e.host) parts.push(e.host);
   if (e.kind === 'alert' && e.eventId) parts.push(`${e.channel ? e.channel.replace(/^Microsoft-Windows-/, '') + ' ' : ''}${e.eventId}`);
   if (e.verdict) parts.push(verdictOf(e.verdict)?.label ?? e.verdict);
+  if (e.fields?.user) parts.push(e.fields.user);
+  if (e.fields?.ip) parts.push(e.fields.ip);
   return parts.join('  ·  ');
 }
+/** The line that tells a custom event from one of the logs. */
+const customLine = (e: Entry, o: Opts) => (e.kind === 'manual' && o.custom ? `✎ ${CUSTOM}${e.fields?.source ? ` · ${e.fields.source}` : ''}` : '');
 
 const titleOf = (e: Entry) => (e.count && e.count > 1 ? `${e.title} ×${e.count}` : e.title);
 
@@ -407,7 +426,10 @@ function cardText(e: Entry, o: Opts, p: Palette, x: number, y: number, w: number
   };
   put(wrap(titleOf(e), w, size, 600, lim.title), Math.round(size * 1.28), { size, weight: 600, fill: p.fg });
   if (e.threat) put(wrap(e.threat, w, size - 1.5, 600, 2), Math.round(size * 1.2), { size: size - 1.5, weight: 600, fill: p.threat });
-  const meta = lim.meta === undefined ? (o.hosts ? e.host : '') : lim.meta;
+  const own = customLine(e, o);
+  if (own) put(wrap(own, w, size - 1.5, 600, 1), Math.round(size * 1.2), { size: size - 1.5, weight: 600, fill: p.accent });
+  if (e.fields?.command) put(wrap(e.fields.command, w * 0.86, size - 2, 400, 2), Math.round(size * 1.15), { size: size - 2, fill: p.fg2, mono: true });
+  const meta = lim.meta === undefined ? [o.hosts ? e.host : '', e.fields?.user, e.fields?.ip].filter(Boolean).join(' · ') : lim.meta;
   if (meta) put(wrap(meta, w, size - 1.5, 400, 1), Math.round(size * 1.2), { size: size - 1.5, fill: p.fg2 });
   if (o.notes && e.note) put(wrapText(e.note, w, size - 1.5, 400, lim.note), Math.round(size * 1.15), { size: size - 1.5, fill: p.fg2, italic: true });
   return { shapes, y };
@@ -464,6 +486,15 @@ function vertical(es: Entry[], o: Opts, p: Palette, phases: Phase[], W: number, 
     if (e.threat) for (const l of wrap(e.threat, textW, 12, 600, 2)) {
       yy += 17;
       shapes.push({ t: 'text', x: textX, y: yy, text: l, size: 12, weight: 600, fill: p.threat });
+    }
+    const own = customLine(e, o);
+    if (own) {
+      yy += 17;
+      shapes.push({ t: 'text', x: textX, y: yy, text: wrap(own, textW, 11.5, 600, 1)[0], size: 11.5, weight: 600, fill: p.accent });
+    }
+    if (e.fields?.command) for (const l of wrap(e.fields.command, textW * 0.86, 11, 400, 2)) {
+      yy += 16;
+      shapes.push({ t: 'text', x: textX, y: yy, text: l, size: 11, fill: p.fg2, mono: true });
     }
     const meta = entryText(e, o);
     if (meta) {
@@ -676,7 +707,11 @@ function zigzag(es: Entry[], o: Opts, p: Palette, phases: Phase[], W: number, to
     const pc = phaseColor(e.phase, phases, o.theme);
     const x = side ? mid + ARM : PAD;
     const y = Math.max(prevY + STEP, bottom[side]);
-    const t = cardText(e, o, p, 14, e.phase ? 24 : 19, cardW - 26, { title: 3, note: 6, size: 13, meta: entryText(e, o) });
+    const when = e.ts !== null ? fmtTs(e.ts, o.tz, false).slice(0, 19) : 'no time';
+    const b = e.phase ? badge(14, 20, e.phase, pc) : null;
+    // the time beside the phase, or on a line of its own where the card is too narrow for both (half a window)
+    const under = !!b && 14 + b.w + 8 + measure(when, 11, 400, MONO) > cardW - 10;
+    const t = cardText(e, o, p, 14, (e.phase ? 24 : 19) + (under ? 16 : 0), cardW - 26, { title: 3, note: 6, size: 13, meta: entryText(e, o) });
     const h = t.y + 11;
     const shapes: Shape[] = [
       // the arm to the line, the dot on it, the card
@@ -685,13 +720,8 @@ function zigzag(es: Entry[], o: Opts, p: Palette, phases: Phase[], W: number, to
       { t: 'rect', x: 0, y: 0, w: cardW, h, rx: 7, fill: p.card, stroke: p.cardLine, sw: 1 },
       { t: 'rect', x: 0, y: 0, w: 5, h, rx: 2, fill: e.phase ? pc : p.cardLine },
     ];
-    let bx = 14;
-    if (e.phase) {
-      const b = badge(14, 20, e.phase, pc);
-      shapes.push(...b.shapes);
-      bx += b.w + 8;
-    }
-    shapes.push({ t: 'text', x: bx, y: 19, text: e.ts !== null ? fmtTs(e.ts, o.tz, false).slice(0, 19) : 'no time', size: 11, fill: p.fg2, mono: true });
+    if (b) shapes.push(...b.shapes);
+    shapes.push({ t: 'text', x: b && !under ? 14 + b.w + 8 : 14, y: under ? 37 : 19, text: when, size: 11, fill: p.fg2, mono: true });
     shapes.push(...t.shapes);
     out.push({ key: e.key, x, y, w: cardW, h, shapes, entry: e, hit: { x: 0, y: 0, w: cardW, h } });
     bottom[side] = y + h + 14;
@@ -773,9 +803,13 @@ function hostLanes(es: Entry[], o: Opts, p: Palette, phases: Phase[], W0: number
 /** A report table. */
 function table(es: Entry[], o: Opts, p: Palette, phases: Phase[], W: number, top: number, items: Item[]): Layout {
   const PAD = 24, C = 8;
-  const withNote = o.notes && es.some((e) => e.note), withHost = o.hosts && es.some((e) => e.host), withPhase = es.some((e) => e.phase);
   const inner = W - 2 * PAD;
-  const wNo = 30, wTime = 142, wPhase = withPhase ? 142 : 0, wHost = withHost ? Math.min(130, inner * 0.16) : 0;
+  const hasNote = o.notes && es.some((e) => e.note), hasHost = o.hosts && es.some((e) => e.host), withPhase = es.some((e) => e.phase);
+  const wNo = 30, wPhase = withPhase ? 142 : 0;
+  // too narrow for a column each (half a window, a small image): computer and note stand under the event, the date over the time
+  const tight = inner - wNo - 142 - wPhase - (hasHost ? Math.min(130, inner * 0.16) : 0) < (hasNote ? 330 : 170);
+  const withNote = hasNote && !tight, withHost = hasHost && !tight;
+  const wTime = tight ? 88 : 142, wHost = withHost ? Math.min(130, inner * 0.16) : 0;
   const rest = inner - wNo - wTime - wPhase - wHost;
   const wNote = withNote ? Math.round(rest * 0.44) : 0;
   const wEvent = rest - wNote;
@@ -792,15 +826,17 @@ function table(es: Entry[], o: Opts, p: Palette, phases: Phase[], W: number, top
     const pc = phaseColor(e.phase, phases, o.theme);
     const text: Shape[] = [
       { t: 'text', x: xs.no + C, y: 18, text: String(i + 1), size: 11, fill: p.mut },
-      { t: 'text', x: xs.time + C, y: 18, text: e.ts !== null ? fmtTs(e.ts, o.tz, false).slice(0, 19) : 'no time', size: 11, fill: p.fg2, mono: true },
     ];
+    const when = e.ts !== null ? fmtTs(e.ts, o.tz, false).slice(0, 19) : 'no time';
+    (tight && e.ts !== null ? [when.slice(0, 10), when.slice(11)] : [when]).forEach((l, k) => text.push({ t: 'text', x: xs.time + C, y: 18 + k * 15, text: l, size: 11, fill: p.fg2, mono: true }));
     if (e.phase) {
       const fit = wrap(e.phase, wPhase - 2 * C - 12, 10.5, 700, 1)[0];
       text.push(...badge(xs.phase + C, 18, fit, pc).shapes);
     }
-    const ev = cardText({ ...e, note: null }, o, p, xs.event + C, 3, wEvent - 2 * C, { title: 4, note: 0, size: 12, meta: e.verdict ? verdictOf(e.verdict)?.label ?? e.verdict : null });
+    const verdict = e.verdict ? verdictOf(e.verdict)?.label ?? e.verdict : null;
+    const ev = cardText(tight ? e : { ...e, note: null }, o, p, xs.event + C, 3, wEvent - 2 * C, { title: 4, note: 8, size: 12, meta: tight ? [o.hosts ? e.host : '', verdict].filter(Boolean).join(' · ') : verdict });
     text.push(...ev.shapes);
-    let h = ev.y;
+    let h = Math.max(ev.y, tight ? 33 : 0);
     if (withHost && e.host) wrap(e.host, wHost - 2 * C, 11.5, 400, 3).forEach((l, k) => { text.push({ t: 'text', x: xs.host + C, y: 18 + k * 15, text: l, size: 11.5, fill: p.fg2 }); h = Math.max(h, 18 + k * 15); });
     if (withNote && e.note) wrapText(e.note, wNote - 2 * C, 11.5, 400, 8).forEach((l, k) => { text.push({ t: 'text', x: xs.note + C, y: 18 + k * 15, text: l, size: 11.5, fill: p.fg }); h = Math.max(h, 18 + k * 15); });
     h = Math.max(28, h + 10);
@@ -859,7 +895,9 @@ export function dropTarget(l: Layout, kind: TemplateId, moving: Set<string>, x: 
   let items = l.items.filter((it) => it.entry && !moving.has(it.key));
   let phase: string | undefined;
   if (kind === 'boxes' || kind === 'killchain') {
-    const box = l.items.find((it) => it.phase && x >= it.x && x <= it.x + it.w && y >= it.y && y <= it.y + it.h);
+    // the nearest one: an entry is let go between two boxes or below the last entry of a column as often as inside
+    const dist = (it: Item) => Math.max(it.x - x, x - it.x - it.w, 0) + (kind === 'killchain' && y > it.y ? 0 : Math.max(it.y - y, y - it.y - it.h, 0));
+    const box = l.items.filter((it) => it.phase).reduce<Item | null>((m, it) => (dist(it) < (m ? dist(m) : 30) ? it : m), null);
     if (!box) return null;
     phase = box.phase;
     items = items.filter((it) => (it.entry!.phase ?? NO_PHASE) === phase);
@@ -935,16 +973,19 @@ export function saveBlob(blob: Blob, name: string) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  // Not sooner: on a busy computer (a slow disk, an antivirus that looks at every download) the browser may take many seconds
+  // to begin, and a link that is gone by then means that nothing happens at all.
+  setTimeout(() => URL.revokeObjectURL(a.href), 120_000);
 }
 
 /** The timeline as a Markdown table (for reports and tickets). */
 export function toMarkdown(input: Entry[], o: Opts): string {
+  const own = (e: Entry) => (e.kind === 'manual' && o.custom ? ` _(${CUSTOM.toLowerCase()}, added manually)_` : '');
   const red = o.redact ? makeRedactor(input) : (s: string) => s;
   const cell = (s: string) => String(s ?? '').replace(/\|/g, '\\|').replace(/\n/g, ' ');
   const lines = [`# ${o.title || 'Attack timeline'}`, '', `Times in ${o.tz === 'utc' ? 'UTC' : 'local time'}.${o.redact ? ' Hostnames, IP addresses and user names are redacted.' : ''}`, '', '| # | Time | Phase | Event | Host | Verdict | Note |', '|---|---|---|---|---|---|---|'];
   sortEntries(input).forEach((e, i) => {
-    lines.push(`| ${i + 1} | ${e.ts !== null ? fmtTs(e.ts, o.tz, false) : ''} | ${cell(e.phase ?? '')} | ${cell(red(titleOf(e)) + (o.threats && e.threat ? ` (${e.threat})` : ''))} | ${cell(o.hosts ? red(e.host) : '')} | ${cell(verdictOf(e.verdict)?.label ?? '')} | ${cell(o.notes && e.note ? red(e.note) : '')} |`);
+    lines.push(`| ${i + 1} | ${e.ts !== null ? fmtTs(e.ts, o.tz, false) : ''} | ${cell(e.phase ?? '')} | ${cell(red(titleOf(e)) + (o.threats && e.threat ? ` (${e.threat})` : ''))}${own(e)} | ${cell(o.hosts ? red(e.host) : '')} | ${cell(verdictOf(e.verdict)?.label ?? '')} | ${cell(o.notes && e.note ? red(e.note) : '')} |`);
   });
   return lines.join('\n') + '\n';
 }

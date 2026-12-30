@@ -1,16 +1,21 @@
 <script lang="ts">
-  import { app, drill, openDetail, toast, load as loadData, peek, go, prefs, shared, inv } from '../lib/state.svelte';
-  import { SEV, fmtTs, fmtNum, sev, fmtDur, phaseColor } from '../lib/format';
+  import { app, drill, openDetail, toast, load as loadData, peek, go, prefs, shared, inv, hasRange } from '../lib/state.svelte';
+  import { SEV, fmtTs, fmtNum, sev, fmtDur, phaseColor, rangeText } from '../lib/format';
   import { alertMenu, groupMenu } from '../lib/marking';
   import Sev from '../components/Sev.svelte';
+  import NoAnswer from '../components/NoAnswer.svelte';
+  import { failure } from '../lib/api';
+  import type { Failure } from '../lib/api';
 
   let minLevel = $state(2);
   let data: any = $state(null);
   let loading = $state(false);
 
+  let failed = $state<Failure | null>(null);
   let seq = 0;
   async function load() {
     const my = ++seq;
+    failed = null;
     const params = { from_ts: shared.range.from, to_ts: shared.range.to, min_level: minLevel, max_sentences: 600 };
     const hit = peek('summary', params);
     if (hit) { data = hit; loading = false; return; }
@@ -20,7 +25,9 @@
       if (my !== seq) return;
       data = d;
     } catch (e) {
-      toast(String(e), 'error');
+      if (my !== seq) return;
+      data = null; // the numbers of another period
+      failed = failure(e);
     }
     loading = false;
   }
@@ -43,20 +50,21 @@
   <div class="row">
     <h2>Attack summary</h2>
     <span class="chip" title="The global time range (header): set it on any timeline or histogram by dragging">
-      {#if shared.range.from !== null}{fmtTs(shared.range.from, prefs.tz, false)} → {fmtTs(shared.range.to, prefs.tz, false)} ({fmtDur(shared.range.to! - shared.range.from)}){:else}Whole case (no range selected){/if}
+      {#if hasRange()}{rangeText(shared.range, prefs.tz)}{shared.range.from !== null && shared.range.to !== null ? ` (${fmtDur(shared.range.to - shared.range.from)})` : ''}{:else}Whole case (no range selected){/if}
     </span>
-    {#if shared.range.from === null}<button class="btn small" onclick={() => go('timeline')}>Select a range on the Detection timeline</button>{/if}
+    {#if !hasRange()}<button class="btn small" onclick={() => go('timeline')}>Select a range on the Detection timeline</button>{/if}
     <label class="inline" title="Lowest detection severity used in the narrative">Narrative from severity <select bind:value={minLevel}>{#each [1, 2, 3, 4, 5] as n}<option value={n}>{SEV[n].name}</option>{/each}</select></label>
     <div class="spacer"></div>
     {#if loading}<span class="mut small">building…</span>{/if}
   </div>
 
+  {#if failed}<NoAnswer {failed} onretry={load} />{/if}
   {#if c}
     <div class="cards">
       <div class="card" title="Raw events in the range"><span class="big">{fmtNum(c.events)}</span><span class="lbl">events</span></div>
       <div class="card" title="Hayabusa detections in the range (all severities)"><span class="big">{fmtNum(c.alerts)}</span><span class="lbl">detections</span></div>
       {#each c.alerts_by_level as l}
-        <button class="card click" onclick={() => drill({ label: `${sev(l.level).name} detections in range`, tab: 'alerts', from: shared.range.from, to: shared.range.to, query: `level:${l.level}` })} title="Open these detections"><span class="big" style="color:{sev(l.level).color}">{fmtNum(l.n)}</span><span class="lbl">{sev(l.level).name}</span></button>
+        <button class="card click" onclick={() => drill({ label: `${sev(l.level).name} detections in range`, tab: 'alerts', from: shared.range.from, to: shared.range.to, query: `level:${l.level}` })} title="Open these detections"><span class="big sevn" style="--c:{sev(l.level).color}">{fmtNum(l.n)}</span><span class="lbl">{sev(l.level).name}</span></button>
       {/each}
       <div class="card" title="Relationships inferred by this tool. Not detections."><span class="big" style="color:var(--link)">{c.analyst_links.length}</span><span class="lbl">analyst-view links</span></div>
     </div>
@@ -115,8 +123,10 @@
   .g3 { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 10px; }
   .g2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   /* long lists scroll inside their panel, so the page stays about one screen high */
-  .g3 > .panel, .g2 > .panel { max-height: 360px; overflow: auto; min-width: 0; }
+  .g3 > .panel, .g2 > .panel { max-height: 360px; overflow: auto; min-width: 0; margin: 0; }
   ol.narr { max-height: calc(100vh - 230px); overflow: auto; }
+  /* the severity colour, pulled towards the text colour so that yellow stays readable on white */
+  .sevn { color: color-mix(in srgb, var(--c) 60%, var(--fg)); }
   .num { text-align: right; }
   .nowrap { white-space: nowrap; }
   .card.click { cursor: pointer; text-align: left; }

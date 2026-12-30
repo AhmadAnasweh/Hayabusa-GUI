@@ -8,7 +8,9 @@
   import type { Entry, Opts, Layout } from '../../lib/timeline';
   import { sections, reportHtml, fullMarkdown, fullCsv, fullText } from '../../lib/report';
   import type { Section } from '../../lib/report';
+  import HowTo from '../HowTo.svelte';
 
+  // `lay`: the graphic at the width set for images (on screen it may be as wide as its panel)
   let { entries, opts, lay, loading, onclose }: { entries: Entry[]; opts: Opts; lay: Layout; loading: boolean; onclose: () => void } = $props();
   let dlg: HTMLDivElement | undefined = $state();
   let fileInput: HTMLInputElement | undefined = $state();
@@ -41,7 +43,7 @@
     dlg?.focus();
     // on the window: a format button that is disabled while it works drops the keyboard focus out of the dialog
     const esc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || app.guide !== null) return; // the help that lies over the dialog closes first
       e.preventDefault();
       e.stopPropagation();
       onclose();
@@ -51,6 +53,7 @@
   });
   const short = $derived(sections(entries, new Map(), opts));
   const first = $derived(full?.find((s) => !s.manual) ?? full?.[0]);
+  const own = $derived(short.filter((s) => s.manual).length);
 
   const base = (kind: 'mine' | 'full') => `timeline-${(opts.redact ? 'redacted' : (app.status?.case?.manifest?.name ?? 'case')).replace(/[^\w.-]+/g, '_')}${kind === 'full' ? '-full-details' : ''}-${new Date().toISOString().slice(0, 10)}`;
   const png = () => svgToPng(toSvg(lay), lay.width, lay.height, 2);
@@ -104,7 +107,7 @@
 
 <div class="modal-bg" role="presentation" onclick={onclose}>
   <div class="modal xd" role="dialog" aria-modal="true" aria-label="Export the timeline" tabindex="-1" bind:this={dlg} onclick={(e) => e.stopPropagation()} onkeydown={() => {}} data-testid="export-dialog">
-    <div class="row"><h2>Export the timeline</h2><div class="spacer"></div><button class="btn small ghost" onclick={onclose} aria-label="Close">✕</button></div>
+    <div class="row"><h2>Export the timeline</h2><div class="spacer"></div><HowTo id="export" /><HowTo id="redact" label="Hide names" /><button class="btn small ghost" onclick={onclose} aria-label="Close">✕</button></div>
     <div class="cards2">
       <section class="ver" aria-label="My timeline">
         <h3>My timeline</h3>
@@ -116,7 +119,7 @@
       </section>
       <section class="ver" aria-label="Full details">
         <h3>Full details</h3>
-        <p class="small mut">The same timeline and notes, plus everything about each alert: rule, threat name, computer, event, ATT&amp;CK, all fields, evidence.</p>
+        <p class="small mut">The same timeline and notes, plus everything about each alert: rule, threat name, computer, event, ATT&amp;CK, all fields, evidence.{#if own} <b data-testid="export-own">{own === 1 ? 'Your custom event is' : `Your ${own} custom events are`} marked as added manually, not from the logs.</b>{/if}</p>
         <div class="pv" data-testid="export-full-preview">
           {#if failed}<div class="banner err small">{failed}</div>
           {:else if !full}<div class="empty">Reading the alerts…</div>

@@ -1,14 +1,18 @@
 <script lang="ts">
+  // The first start: seven steps, each with a short moving picture of the app.
   import { app, prefs } from '../lib/state.svelte';
+  import GuideGif from './GuideGif.svelte';
   let step = $state(0);
-  const steps = [
-    { t: 'Welcome', b: 'Hayabusa GUI runs in your browser, served by a small local server on this computer only (127.0.0.1). Hayabusa is the only detection engine: every alert is a Hayabusa detection with its Sigma rule, matched fields and ATT&CK mapping. Evidence files are only ever read, never changed.' },
-    { t: '1 · Open a case', b: 'On Cases, create a case from EVTX folders (Hayabusa runs on them), import Hayabusa CSV / JSON results you already have, or reopen a recent case. Your last case reopens by itself next time.' },
-    { t: '2 · One time range for every page', b: 'The time range in the header applies everywhere: drag across the Detection timeline or the Search histogram, use the presets (last 1 h / 24 h / 7 d, all) or type a start and end.' },
-    { t: '3 · Search like Kibana', b: 'Search is a Discover over every detection: KQL (Level:crit, EventID:4624 and LogonType:10, MitreTactics:*Lateral*) or Lucene, autocomplete of fields and values, filter pills, a histogram, expandable rows and CSV / JSON export.' },
-    { t: '4 · Mark what matters', b: 'Right-click any detection on any page: mark its attack phase (suggested from MitreTactics, applied only when you click), a verdict, a note, or add it to the timeline. Ctrl+Z undoes it.' },
-    { t: '5 · Build the timeline', b: 'Hayabusa Timeline shows the alerts on the left and the timeline graphic of what you marked on the right. It re-orders itself as you mark earlier or later events. Copy it as an image straight into Word, save PNG / SVG, or redact hostnames, IPs and users first.' },
+  const steps: { t: string; b: string; g?: string }[] = [
+    { t: 'Welcome', b: 'Hayabusa GUI turns Windows event logs into a finished attack timeline. It runs in your browser, served by a small program on this computer only (127.0.0.1). Hayabusa finds the detections; your evidence files are only read, never changed.' },
+    { t: 'Open a case', g: 'new-case', b: 'Choose a folder with .evtx files and Hayabusa runs over them. You can also import Hayabusa results you already have. Your last case opens by itself next time.' },
+    { t: 'Read an alert', g: 'read-alert', b: 'Click an alert: what was run, by which program and which user stands on top. The rule and the evidence are at the bottom. "Show in process tree" shows what started it.' },
+    { t: 'Put it on the timeline', g: 'add-to-timeline', b: 'Right-click an alert on any page and add it to the timeline, with an attack phase or without. Faster: point at it and press A. Ctrl+Z takes it back.' },
+    { t: 'Select many at once', g: 'select-many', b: 'Hold the mouse and pull over alerts to select them, then right-click. On the detection timeline, "Select events" pulls a box over them.' },
+    { t: 'Finish the timeline', g: 'edit-timeline', b: 'The Hayabusa Timeline sorts itself. Add custom events for what the logs do not hold, pick a template, and copy it into Word as an image, or export every detail.' },
+    { t: 'Lost? Press F1', g: 'themes', b: 'Every page has such a picture on top until you press "Got it". F1, or "Show me how" in the sidebar, brings it back at any time and stays beside your work. "Themes" at the top changes the look.' },
   ];
+  const s = $derived(steps[step]);
   function done() {
     prefs.onboarded = true;
     app.onboarding = false;
@@ -16,10 +20,11 @@
 </script>
 
 <div class="modal-bg" role="presentation">
-  <div class="modal" role="dialog" aria-label="Getting started" aria-modal="true">
+  <div class="modal ob" role="dialog" aria-label="Getting started" aria-modal="true">
     <div class="mut small">Getting started · {step + 1} / {steps.length}</div>
-    <h2 style="margin:6px 0 10px">{steps[step].t}</h2>
-    <p style="font-size:14px;line-height:1.6">{steps[step].b}</p>
+    <h2>{s.t}</h2>
+    {#if s.g}<GuideGif id={s.g} alt="{s.t}: moving picture" />{/if}
+    <p>{s.b}</p>
     <div class="dots">{#each steps as _, i}<span class:on={i === step}></span>{/each}</div>
     <div class="row" style="margin-top:14px">
       <button class="btn ghost" onclick={done}>Skip</button>
@@ -31,6 +36,9 @@
 </div>
 
 <style>
+  .ob { width: min(700px, 94vw); }
+  h2 { margin: 6px 0 10px; }
+  p { font-size: 14px; line-height: 1.6; margin: 10px 0; }
   .dots { display: flex; gap: 6px; }
   .dots span { width: 8px; height: 8px; border-radius: 50%; background: var(--line2); }
   .dots span.on { background: var(--accent); }

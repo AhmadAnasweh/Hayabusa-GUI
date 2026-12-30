@@ -5,8 +5,10 @@
   // most common values, and a results table whose values can be right-clicked to include or exclude them.
   // Every Search tab keeps its own query, filters and time range.
   import { untrack } from 'svelte';
-  import { call } from '../lib/api';
-  import { app, openDetail, toast, useTab, valueMenu, go, load as loadData, prefs, shared } from '../lib/state.svelte';
+  import { call, failure } from '../lib/api';
+  import type { Failure } from '../lib/api';
+  import NoAnswer from '../components/NoAnswer.svelte';
+  import { app, openDetail, toast, useTab, valueMenu, go, load as loadData, prefs, shared, hasRange } from '../lib/state.svelte';
   import type { SearchFilter } from '../lib/state.svelte';
   import { SEV, fmtTs, parseTs, parseJsonArr, clip, fmtNum, eventFields, detailPairs, filterText } from '../lib/format';
   import Sev from '../components/Sev.svelte';
@@ -18,7 +20,9 @@
 
   // ---------- the state of this tab (restored from tab.params.search)
   const saved = untrack(() => tabRef?.params.search ?? null);
-  let kind = $state<'alerts' | 'events'>(saved?.kind ?? 'alerts');
+  // "Raw events" of the Search page means the raw events. (It opened with a list of detections, on a second pair of the same two tabs;
+  // the detections have the whole other half of the Search page.)
+  let kind = $state<'alerts' | 'events'>('events');
   let query = $state<string>(saved?.query ?? '');
   let filters = $state<SearchFilter[]>(saved?.filters ?? []);
   let fromS = $state<string>(saved?.fromS ?? '');
@@ -65,7 +69,7 @@
       kind = 'events';
       minLevel = 0;
       delete p.filters;
-    } else if (!saved && shared.range.from !== null) {
+    } else if (!saved && hasRange()) {
       setRange(shared.range.from, shared.range.to);
     }
   }
@@ -93,18 +97,21 @@
     tabRef.title = `Search: ${clip(what, 40)}`;
   }
 
+  /** the search has no answer (an antivirus cut it out, an error) */
+  let failed = $state<Failure | null>(null);
   let seq = 0;
   async function run(more = false) {
     // Each run owns its offset; a newer run makes older in-flight results stale (they are dropped).
-    const my = ++seq;
-    const off = more ? offset : 0;
     const tm = times();
     if (!tm) {
       toast('Time format: YYYY-MM-DD HH:MM[:SS]', 'error');
-      return;
+      return; // before the number: a search on its way goes on, and "searching…" ends with it
     }
+    const my = ++seq;
+    const off = more ? offset : 0;
     const { from, to } = tm;
     loading = true;
+    failed = null;
     if (!more) persist();
     const q = query.trim();
     const fl = active(filters);
@@ -138,7 +145,19 @@
       rows = more ? [...rows, ...got] : got;
       offset = off + PAGE;
     } catch (e) {
-      if (my === seq) toast(String(e), 'error');
+      if (my !== seq) return;
+      if (more) toast(String(e), 'error'); // what is listed already is right
+      else {
+        // the events of the search before would pass for those of this one
+        failed = failure(e);
+        rows = [];
+        total = 0;
+        took = 0;
+        hist = null;
+        stats = null;
+      }
+      loading = false;
+      return;
     }
     if (my === seq) loading = false;
     if (!more && my === seq) side(my, from, to);
@@ -197,16 +216,6 @@
     });
   });
 
-  function switchKind(k: 'alerts' | 'events') {
-    // clear first: the other tab's rows have a different shape (and keys)
-    rows = [];
-    total = 0;
-    stats = null;
-    hist = null;
-    kind = k;
-    selected = null;
-    run();
-  }
   function rowClick(r: any) {
     if (kind === 'alerts') { selected = r.id; openDetail({ type: 'alert', id: r.id }); }
     else { selected = r.uid; openDetail({ type: 'event', uid: r.uid }); }
@@ -239,13 +248,10 @@
 
 <div class="search">
   <div class="row top">
-    <h2>Search</h2>
-    <div class="tabs" role="tablist">
-      <button role="tab" aria-selected={kind === 'alerts'} class:on={kind === 'alerts'} onclick={() => switchKind('alerts')} title="Hayabusa detections">Detections</button>
-      <button role="tab" aria-selected={kind === 'events'} class:on={kind === 'events'} onclick={() => switchKind('events')} title="All raw events from the EVTX files">Raw events</button>
-    </div>
+    <h2>Raw events</h2>
+    <span class="mut small">every record of the log files, also those without a detection</span>
     <div class="spacer"></div>
-    <span class="mut small" role="status">{loading ? 'searching…' : `${fmtNum(total)} ${kind === 'alerts' ? 'detections' : 'events'}${took ? ` · ${took} ms` : ''}`}</span>
+    <span class="mut small" role="status">{loading ? 'searching…' : failed ? 'no answer' : `${fmtNum(total)} ${kind === 'alerts' ? 'detections' : 'events'}${took ? ` · ${took} ms` : ''}`}</span>
   </div>
 
   <div class="row">
@@ -278,7 +284,7 @@
     <label class="inline">To <input type="text" bind:value={toS} placeholder="YYYY-MM-DD HH:MM:SS" style="width:170px" onkeydown={(e) => e.key === 'Enter' && run()} /></label>
     <span class="mut">({prefs.tz === 'utc' ? 'UTC' : 'local'})</span>
     <button class="btn small" onclick={() => { setRange(null, null); run(); }} title="Search the whole case">Whole case</button>
-    <button class="btn small" disabled={shared.range.from === null} onclick={() => { setRange(shared.range.from, shared.range.to); run(); }} title="Use the range selected on the timeline">Timeline selection</button>
+    <button class="btn small" disabled={!hasRange()} onclick={() => { setRange(shared.range.from, shared.range.to); run(); }} title="Use the range selected on the timeline">Timeline selection</button>
     <label class="inline">Host <input type="text" bind:value={host} placeholder="any" style="width:120px" onkeydown={(e) => e.key === 'Enter' && run()} /></label>
     {#if kind === 'alerts'}
       <label class="inline" title="Hide detections below this severity">Min severity <select bind:value={minLevel} onchange={() => run()}><option value={0}>any</option>{#each [1, 2, 3, 4, 5] as n}<option value={n}>{SEV[n].name}</option>{/each}</select></label>
@@ -291,6 +297,7 @@
   {#if warnings.length}<div class="banner small">Part of the query was not understood and was ignored: {warnings.join('; ')}</div>{/if}
   {#if !query && !filters.length && !preset}<div class="mut small ex">Try: {#each examples as ex}<button class="btn small ghost mono" onclick={() => { query = ex; run(); }}>{ex}</button>{/each}</div>{/if}
 
+  {#if failed}<NoAnswer {failed} onretry={() => run()} />{/if}
   <SearchHistogram data={hist} loading={histLoading} onrange={(a, b) => { setRange(a, b); run(); }} />
 
   <div class="body" class:nofields={!showFields}>
@@ -367,7 +374,7 @@
           </tbody>
         </table>
       {/if}
-      {#if rows.length === 0 && !loading}<div class="empty">Nothing matches.{#if kind === 'alerts' && minLevel > 0} Detections below "{SEV[minLevel].name}" are hidden (Min severity).{/if}</div>{/if}
+      {#if rows.length === 0 && !loading && !failed}<div class="empty">Nothing matches.{#if kind === 'alerts' && minLevel > 0} Detections below "{SEV[minLevel].name}" are hidden (Min severity).{/if}</div>{/if}
       {#if rows.length < total}<div class="row" style="padding:8px"><button class="btn" onclick={() => run(true)} disabled={loading}>Load more ({fmtNum(total - rows.length)} remaining)</button>
         {#if kind === 'events'}<button class="btn ghost small" onclick={() => go('export')}>Export…</button>{/if}</div>{/if}
     </div>
@@ -378,9 +385,6 @@
   .search { display: flex; flex-direction: column; gap: 7px; min-height: 0; height: 100%; }
   .search > * { flex: none; }
   .top { gap: 10px; }
-  .tabs { display: inline-flex; border: 1px solid var(--line2); border-radius: var(--radius); overflow: hidden; }
-  .tabs button { background: var(--panel2); border: 0; padding: 4px 14px; cursor: pointer; }
-  .tabs button.on { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
   .qb { font-size: 13px; padding: 6px 10px; }
   .filters { gap: 6px; }
   .pill { display: inline-flex; align-items: center; border: 1px solid var(--accent); border-radius: 13px; background: var(--sel); font-size: 12px; overflow: hidden; max-width: 100%; }

@@ -6,6 +6,8 @@
   //  * Shift + drag (or the middle button) pans; the wheel scrolls the lanes, and zooms over the time axis, with Ctrl
   //    (touchpad pinch) or when every lane fits; + / - / arrow keys zoom and pan too;
   //  * hover shows a crosshair with the time under the cursor and the detections under it;
+  //  * Ctrl + drag (or the Select tool) pulls a box over events and selects them; a right click on them, or anywhere in
+  //    the selected range, puts them on the Hayabusa Timeline, with or without a phase;
   //  * the list below holds the detections of the selected range; a click on a square, a host name or overlapping
   //    markers narrows it to those;
   //  * every lane is reachable (the lane area scrolls; the axis stays on top); all levels are shown by default.
@@ -14,12 +16,16 @@
   import { scaleUtc, scaleTime } from 'd3-scale';
   import { utcFormat, timeFormat } from 'd3-time-format';
   import { call } from '../lib/api';
-  import { app, prefs, shared, inv, drill, openDetail, toast, go, setRange, showMenu } from '../lib/state.svelte';
+  import { app, prefs, shared, selected, inv, drill, openDetail, toast, go, setRange, showMenu, discover, caseDir } from '../lib/state.svelte';
   import type { Pill } from '../lib/state.svelte';
   import { SEV, LINK_COLOR, fmtTs, fmtDur, sev, parseJsonArr, sourceLabel, parseTs, phaseColor, fmtNum } from '../lib/format';
-  import { alertMenu, markQuery } from '../lib/marking';
+  import { alertMenu, queryItems, selectionMenu } from '../lib/marking';
+  import HowTo from '../components/HowTo.svelte';
   import RangeList from '../components/RangeList.svelte';
   import type { Focus } from '../components/RangeList.svelte';
+  import NoAnswer from '../components/NoAnswer.svelte';
+  import { failure } from '../lib/api';
+  import type { Failure } from '../lib/api';
 
   interface Props {
     /** 'builtin' = pinned Hayabusa rules, 'custom' = packs / own rules / IOC, '' = all */
@@ -87,24 +93,39 @@
   const laneY = (l: string) => AXIS + DENS + (laneIdx.get(l) ?? 0) * LANE + LANE / 2;
   const off = (host: string) => (applyOffsets && data?.offsets?.[host]) || 0;
 
-  async function fetchView(from: number | null, to: number | null) {
+  let failed = $state<Failure | null>(null);
+  let asked: [number | null, number | null] = [null, null];
+  /** go up with every question: zooming on asks again while the view before is still loading, and its answer may come last */
+  let seq = 0, inits = 0;
+  /** True when it was answered. */
+  async function fetchView(from: number | null, to: number | null): Promise<boolean> {
+    const my = ++seq, init = inits;
+    asked = [from, to];
     loading = true;
     try {
       const d = await call('timeline', { from_ts: from, to_ts: to, min_level: minLevel, lane: laneMode, max_items: 20000, bins: Math.max(100, Math.floor(plotW / 3)), sources, hosts });
-      data = d;
-      if (from === null) {
+      if (from === null && init === inits) {
+        // the ends of the whole case, whatever part of it was asked for meanwhile
         dataLo = d.data_min ?? d.from_ts;
         dataHi = d.data_max ?? d.to_ts;
       }
+      if (my !== seq) return true;
+      data = d;
+      failed = null;
       // lanes: every lane that has detections in the view, in severity order; earlier lanes stay
       const next = d.lanes.map((l: any) => l.lane);
       lanes = from === null ? next : [...lanes.filter((l) => next.includes(l)), ...next.filter((l: string) => !lanes.includes(l))];
     } catch (e) {
-      toast(String(e), 'error');
+      if (my !== seq) return false;
+      failed = failure(e);
     }
     loading = false;
+    return !failed;
   }
 
+  /** the view `fitView` made, and of what: while the analyst has not zoomed or moved since, it follows the data */
+  let fitted: [number, number, string] = [NaN, NaN, ''];
+  const subject = () => `${caseDir()}|${sources}|${hosts.join()}`;
   /** The view shows the selected range (with a margin so its edges can be dragged), or the whole case. */
   function fitView() {
     const r = shared.range;
@@ -118,13 +139,17 @@
       lo = dataLo - pad;
       hi = dataHi + pad;
     }
+    fitted = [lo, hi, subject()];
     fetchView(Math.floor(lo), Math.ceil(hi));
   }
 
   // data span first (whole case), then the view of the current range
   async function init() {
-    await fetchView(null, null);
-    fitView();
+    const my = ++inits;
+    if (!(await fetchView(null, null)) || my !== inits) return;
+    // zoomed in, and then another severity or a change in another window: the view stays
+    if (fitted[2] === subject() && (lo !== fitted[0] || hi !== fitted[1])) fetchView(Math.floor(lo), Math.ceil(hi));
+    else fitView();
   }
   $effect(() => {
     void minLevel; void laneMode; void app.dataVersion; void sources; void hosts.join(',');
@@ -164,6 +189,15 @@
 
   type Hit = { x: number; y: number; r: number; kind: string; ref: any };
   let hits: Hit[] = [];
+  /** the Select tool: every drag selects events instead of a time range */
+  let selectTool = $state(false);
+  /** the box being pulled over events, in px */
+  let box = $state<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  /** what the last box holds: its place on the chart, and the detections (`request` when there are too many to list) */
+  let picked = $state.raw<{ from: number; to: number; lanes: string[]; n: number; ids: number[] | null; request: any } | null>(null);
+  $effect(() => {
+    if (!shared.selection.length) untrack(() => { if (picked?.ids) picked = null; });
+  });
   // brush (selection being drawn / moved / resized), in px
   let brush = $state<{ a: number; b: number } | null>(null);
   const sel = $derived.by(() => {
@@ -173,7 +207,7 @@
   });
 
   $effect(() => {
-    void width; void height; void data; void lanes; void lo; void hi; void sel; void showKey; void showLinks; void applyOffsets; void dark; void prefs.tz; void scrollY; void hoverPx; void inv.rev; void Object.keys(inv.marks).length;
+    void width; void height; void data; void lanes; void lo; void hi; void sel; void showKey; void showLinks; void applyOffsets; void dark; void prefs.tz; void scrollY; void hoverPx; void inv.rev; void Object.keys(inv.marks).length; void app.themeRev; void box; void picked; void shared.selection.length;
     draw();
   });
 
@@ -187,7 +221,9 @@
     const g = canvas.getContext('2d')!;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     const css = getComputedStyle(document.documentElement);
-    const fg = css.getPropertyValue('--fg2').trim(), line = css.getPropertyValue('--line').trim(), mut = css.getPropertyValue('--mut').trim(), panel = css.getPropertyValue('--panel').trim(), accent = css.getPropertyValue('--accent').trim();
+    const fg = css.getPropertyValue('--fg2').trim(), line = css.getPropertyValue('--line').trim(), mut = css.getPropertyValue('--mut').trim(), panel = css.getPropertyValue('--panel').trim(), panel2 = css.getPropertyValue('--panel2').trim(), accent = css.getPropertyValue('--accent').trim();
+    const tint = (a: number) => { const n = parseInt(accent.slice(1), 16); return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`; };
+    const chosen = selected();
     g.fillStyle = panel;
     g.fillRect(0, 0, width, height);
     hits = [];
@@ -236,6 +272,12 @@
           g.beginPath(); g.arc(px, py, r + 3, 0, Math.PI * 2); g.stroke();
           g.lineWidth = 1;
         }
+        if (chosen.has(it.id)) {
+          g.strokeStyle = accent;
+          g.lineWidth = 2;
+          g.beginPath(); g.arc(px, py, r + (m?.phase ? 5.5 : 2.5), 0, Math.PI * 2); g.stroke();
+          g.lineWidth = 1;
+        }
         g.fillStyle = sev(it.level).color;
         g.beginPath(); g.arc(px, py, r, 0, Math.PI * 2); g.fill();
         if (it.is_correlation) { g.strokeStyle = fg; g.lineWidth = 1; g.stroke(); }
@@ -277,7 +319,7 @@
     // selection (global range) with its handles
     if (sel) {
       const a = Math.max(LEFT, sel.a), b = Math.min(width - RIGHT, sel.b);
-      g.fillStyle = dark ? 'rgba(74,163,255,0.16)' : 'rgba(21,101,192,0.13)';
+      g.fillStyle = tint(dark ? 0.16 : 0.13);
       g.fillRect(a, 0, Math.max(1, b - a), height);
       g.strokeStyle = accent;
       g.lineWidth = 2;
@@ -285,6 +327,18 @@
         if (e < LEFT || e > width - RIGHT) continue;
         g.beginPath(); g.moveTo(e, 0); g.lineTo(e, height); g.stroke();
       }
+      g.lineWidth = 1;
+    }
+    // the box over events: being pulled, or what it selected
+    const bx = box ? { x0: Math.min(box.x0, box.x1), x1: Math.max(box.x0, box.x1), y0: Math.min(box.y0, box.y1), y1: Math.max(box.y0, box.y1) } : pickedRect();
+    if (bx) {
+      g.fillStyle = tint(0.14);
+      g.fillRect(bx.x0, bx.y0, bx.x1 - bx.x0, bx.y1 - bx.y0);
+      g.strokeStyle = accent;
+      g.lineWidth = 1.5;
+      if (box) g.setLineDash([5, 3]);
+      g.strokeRect(bx.x0, bx.y0, bx.x1 - bx.x0, bx.y1 - bx.y0);
+      g.setLineDash([]);
       g.lineWidth = 1;
     }
     // crosshair
@@ -319,7 +373,7 @@
     const dens: [number, number][] = data.density ?? [];
     const maxD = Math.max(1, ...dens.map((d) => d[1]));
     const bw = dens.length > 1 ? Math.max(1, x(dens[1][0]) - x(dens[0][0])) : 2;
-    g.fillStyle = dark ? '#3d5a80' : '#9fb7d6';
+    g.fillStyle = tint(dark ? 0.42 : 0.38);
     for (const [t, n] of dens) {
       const h = (Math.log1p(n) / Math.log1p(maxD)) * (DENS - 8);
       const px = x(t);
@@ -330,7 +384,7 @@
     g.fillText('raw events', 6, top + AXIS + DENS / 2);
     if (sel) {
       const a = Math.max(LEFT, sel.a), b = Math.min(width - RIGHT, sel.b);
-      g.fillStyle = dark ? 'rgba(74,163,255,0.16)' : 'rgba(21,101,192,0.13)';
+      g.fillStyle = tint(dark ? 0.16 : 0.13);
       g.fillRect(a, top, Math.max(1, b - a), AXIS + DENS);
       // handles
       g.fillStyle = accent;
@@ -340,7 +394,7 @@
       const label = fmtTs(tsAt(hoverPx), prefs.tz, span < 600);
       const tw = g.measureText(label).width + 10;
       const lx = Math.min(Math.max(hoverPx - tw / 2, LEFT), width - tw - 2);
-      g.fillStyle = dark ? '#243045' : '#eaf0f8';
+      g.fillStyle = panel2;
       g.fillRect(lx, top + 2, tw, 18);
       g.fillStyle = fg;
       g.fillText(label, lx + 5, top + 11);
@@ -350,12 +404,12 @@
       // the marker list only for the GUI tests (they set window.__hgTest): building it every frame costs time
       hits: (window as any).__hgTest ? hits.map((h) => ({ x: h.x, y: h.y, kind: h.kind, id: h.ref.id ?? h.ref.uid, ts: h.ref.ts, lane: h.ref.lane, n: h.ref.n, t0: h.ref.t0, t1: h.ref.t1 })) : [],
       lanes: [...lanes], mode: data.mode, lo, hi, dataLo, dataHi, scrollY, viewH, plotLeft: LEFT, plotW, axisH: AXIS + DENS, laneH: LANE,
-      total: data.total, hover: hoverPx, sel: sel ? { a: sel.a, b: sel.b } : null,
+      total: data.total, hover: hoverPx, sel: sel ? { a: sel.a, b: sel.b } : null, picked: picked ? { n: picked.n, ids: picked.ids?.length ?? null, ...pickedRect() } : null,
     };
   }
 
   // ---------- pointer
-  type DS = { mode: 'new' | 'move' | 'a' | 'b' | 'pan'; x0: number; y0: number; lo0: number; hi0: number; a0: number; b0: number; moved: boolean };
+  type DS = { mode: 'new' | 'move' | 'a' | 'b' | 'pan' | 'box'; x0: number; y0: number; lo0: number; hi0: number; a0: number; b0: number; moved: boolean };
   let dragState: DS | null = null;
   const pt = (e: PointerEvent | MouseEvent) => {
     const r = canvas!.getBoundingClientRect();
@@ -382,6 +436,7 @@
     const s = sel;
     let mode: DS['mode'] = 'new';
     if (e.shiftKey || e.button === 1) mode = 'pan';
+    else if ((selectTool || e.ctrlKey || e.metaKey) && !inStrip(py)) mode = 'box';
     else if (s && Math.abs(px - s.a) <= 7) mode = 'a';
     else if (s && Math.abs(px - s.b) <= 7) mode = 'b';
     else if (s && px > s.a && px < s.b && inStrip(py)) mode = 'move';
@@ -394,9 +449,17 @@
     const { px, py } = pt(e);
     const d = dragState;
     if (d) {
-      if (Math.abs(px - d.x0) > 3) d.moved = true;
+      if (Math.abs(px - d.x0) > 3 || (d.mode === 'box' && Math.abs(py - d.y0) > 3)) d.moved = true;
       if (!d.moved) return;
       const cx = Math.min(Math.max(px, LEFT), LEFT + plotW);
+      if (d.mode === 'box') {
+        const cy = Math.min(Math.max(py, scrollY + AXIS + DENS), scrollY + viewH);
+        box = { x0: Math.max(d.x0, LEFT), y0: d.y0, x1: cx, y1: cy };
+        hoverPx = null;
+        // pulled past the upper or lower edge: the lanes scroll on
+        if (wrap && (py > scrollY + viewH - 12 || py < scrollY + AXIS + DENS + 12)) wrap.scrollTop += py > scrollY + viewH - 12 ? 14 : -14;
+        return;
+      }
       if (d.mode === 'pan') {
         const dt = ((px - d.x0) / plotW) * (d.hi0 - d.lo0);
         lo = d.lo0 - dt;
@@ -414,7 +477,8 @@
     hoverPx = px >= LEFT && px <= LEFT + plotW ? px : null;
     const s = sel;
     const h = hitAt(px, py);
-    canvas.style.cursor = h ? 'pointer' : s && (Math.abs(px - s.a) <= 7 || Math.abs(px - s.b) <= 7) ? 'ew-resize' : s && px > s.a && px < s.b && inStrip(py) ? 'grab' : px > LEFT ? 'crosshair' : laneAt(px, py) ? 'pointer' : 'default';
+    app.hover = h?.kind === 'alert' ? { id: h.ref.id, row: h.ref } : null;
+    canvas.style.cursor = h ? 'pointer' : selectTool && px > LEFT && !inStrip(py) ? 'cell' : s && (Math.abs(px - s.a) <= 7 || Math.abs(px - s.b) <= 7) ? 'ew-resize' : s && px > s.a && px < s.b && inStrip(py) ? 'grab' : px > LEFT ? 'crosshair' : laneAt(px, py) ? 'pointer' : 'default';
     if (!h) {
       tip = null;
       return;
@@ -430,7 +494,19 @@
       if (d.moved) scheduleRefetch();
       return;
     }
+    if (d.mode === 'box') {
+      const b = box;
+      box = null;
+      if (d.moved && b) return void pick(b);
+      // a click with Ctrl: the marker under the mouse joins or leaves the selection
+      const h = hitAt(px, py);
+      if (h?.kind === 'alert') shared.selection = shared.selection.includes(h.ref.id) ? shared.selection.filter((x) => x !== h.ref.id) : [...shared.selection, h.ref.id];
+      else if (h) click(px, py, e);
+      else clearPicked();
+      return;
+    }
     if (d.moved && brush) {
+      if (picked) clearPicked(); // a period is selected now, no longer the events of a box
       const a = tsAt(Math.min(brush.a, brush.b)), b = tsAt(Math.max(brush.a, brush.b));
       brush = null;
       if (Math.abs(x(b) - x(a)) >= 3) {
@@ -447,19 +523,134 @@
     if (dragState?.mode === 'pan') scheduleRefetch();
     dragState = null;
     brush = null;
+    box = null;
+  }
+  // ---------- events selected with a box
+  const SRC: Record<string, string[]> = { builtin: ['hayabusa', 'soc-tool'], custom: ['pack', 'custom', 'ioc'] };
+  // A computer is a value of a field. A user's lane (the first user of each event), the one without a user and correlations over
+  // several computers are not: their detections are asked for by id, or the menu of a lane would add everything of its period.
+  const byName = (l: string) => laneMode === 'host' && l !== 'Cross-host correlations';
+  type Asked = { request: { query: string; lang: string; filters: Pill[]; from_ts: number; to_ts: number; ids: number[] | null }; /** the computers it names */ named: string[] | null; /** how many, when that is known already */ n: number | null };
+  /** the detections of these lanes in a period, with the timeline's rules and severities */
+  async function requestFor(ls: string[], from: number, to: number): Promise<Asked> {
+    const all = ls.length === lanes.length && !hosts.length;
+    const named = !all && ls.every(byName) ? [...ls] : null;
+    const request: Asked['request'] = {
+      query: '',
+      lang: 'kql',
+      ids: null,
+      filters: [
+        ...(named ? [{ field: 'Host', op: 'is_one_of', value: '', values: named, negate: false }] : []),
+        ...(SRC[sources] ? [{ field: 'Source', op: 'is_one_of', value: '', values: SRC[sources], negate: false }] : []),
+        ...(minLevel > 1 ? [{ field: 'Level', op: 'is_one_of', value: '', values: [1, 2, 3, 4, 5].filter((n) => n >= minLevel).map((n) => SEV[n].name), negate: false }] : []),
+      ] as Pill[],
+      from_ts: Math.floor(from),
+      to_ts: Math.ceil(to),
+    };
+    if (all || named) return { request, named, n: null };
+    const r = await call('timeline.ids', { from_ts: request.from_ts, to_ts: request.to_ts, min_level: minLevel, lane: laneMode, lanes: ls, sources, hosts });
+    return { request: { ...request, ids: r.ids }, named, n: r.total };
+  }
+  const howMany = async (a: Asked): Promise<number> => a.n ?? (await discover('discover.search', { ...a.request, offset: 0, limit: 1 })).total;
+  const MANY = 5000;
+  /** go up with every box and every menu: the count of the one before may come last */
+  let picks = 0, menus = 0;
+  async function pick(b: { x0: number; y0: number; x1: number; y1: number }) {
+    const [x0, x1] = [Math.min(b.x0, b.x1), Math.max(b.x0, b.x1)], [y0, y1] = [Math.min(b.y0, b.y1), Math.max(b.y0, b.y1)];
+    const ls = lanes.filter((l) => laneY(l) + LANE / 2 - 5 > y0 && laneY(l) - LANE / 2 + 5 < y1);
+    if (!ls.length) return clearPicked();
+    const [from, to] = [tsAt(x0), tsAt(x1)];
+    let ids: number[] | null = null, n = 0;
+    const my = ++picks;
+    const single = data.mode === 'items';
+    if (single) {
+      // exactly the markers in the box (a host with a corrected clock is drawn at its corrected time)
+      const on = new Set(ls);
+      ids = sortedItems.filter((it: any) => { const t = it.ts + off(it.host); return on.has(it.lane) && t >= from && t <= to; }).sort((p: any, q: any) => p.ts - q.ts).map((it: any) => it.id);
+      n = ids!.length;
+    }
+    let a: Asked;
+    try {
+      a = await requestFor(ls, from, to);
+      if (!single) {
+        n = await howMany(a);
+        if (n <= MANY) ids = a.request.ids ?? (await discover('discover.ids', { ...a.request, cap: MANY })).ids;
+      }
+    } catch (e) {
+      return toast(String(e), 'error');
+    }
+    if (my !== picks) return;
+    const { request } = a;
+    if (!n) return clearPicked();
+    if (ids && ids.length > MANY) ids = null;
+    picked = { from, to, lanes: ls, n, ids, request };
+    shared.selection = ids ?? [];
+    setFocus({ label: `${fmtNum(n)} selected`, ...(ids ? { ids } : { from: request.from_ts, to: request.to_ts, ...(request.ids ? { ids: request.ids } : a.named ? { hosts: a.named } : {}) }) });
+  }
+  function clearPicked() {
+    picks++;
+    picked = null;
+    shared.selection = [];
+    if (focus?.label.endsWith(' selected')) focus = null;
+  }
+  function pickedRect() {
+    if (!picked || !lanes.length) return null;
+    const ys = picked.lanes.filter((l) => laneIdx.has(l)).map(laneY);
+    if (!ys.length) return null;
+    const a = Math.max(LEFT, x(picked.from)), b = Math.min(LEFT + plotW, x(picked.to));
+    return b > a ? { x0: a, x1: b, y0: Math.min(...ys) - LANE / 2 + 1, y1: Math.max(...ys) + LANE / 2 - 1 } : null;
+  }
+  const at = (e: MouseEvent) => ({ clientX: e.clientX, clientY: e.clientY });
+  function pickedMenu(e: MouseEvent) {
+    if (!picked) return;
+    const extra = [{ label: 'Show them on the Search page', action: () => toSearch({ filters: picked!.request.filters, query: picked!.request.query, from: picked!.request.from_ts, to: picked!.request.to_ts, ids: picked!.ids ?? picked!.request.ids }) }];
+    if (picked.ids) return selectionMenu(at(e), [...picked.ids], extra);
+    showMenu(e, [...queryItems(picked.request, picked.n, `${fmtNum(picked.n)} detections`), { separator: true, label: '' }, ...extra, { label: 'Clear selection', hint: 'Esc', action: clearPicked }], `${fmtNum(picked.n)} detections selected`);
+  }
+  /** A right click on an empty place: everything in the selected range, or what can be done here. */
+  async function emptyMenu(e: MouseEvent, px: number, py: number) {
+    const p = at(e);
+    const l = laneAt(px, py);
+    const ranged = shared.range.from !== null || shared.range.to !== null;
+    const inside = ranged && sel && px >= sel.a && px <= sel.b;
+    const tools = [
+      { label: 'Select events with a box', hint: 'Ctrl + drag', checked: selectTool, action: () => (selectTool = !selectTool) },
+      { label: 'Zoom in here', hint: 'Ctrl + wheel', action: () => zoomAt(Math.max(px, LEFT), 0.4) },
+      { label: 'The whole case', disabled: !ranged, action: resetView },
+      { label: 'Add a custom event at this time…', disabled: px < LEFT, action: () => go('investigation', { addEvent: Math.round(tsAt(px) / 1e6) * 1e6 }) },
+    ];
+    const show = (items: any[], title: string) => showMenu(new MouseEvent('contextmenu', { ...p, cancelable: true }), items, title);
+    if (!inside && !l) return show(tools, title);
+    const my = menus;
+    let n = 0, a: Asked;
+    try {
+      a = await requestFor(l ? [l] : lanes, shared.range.from ?? dataLo, shared.range.to ?? dataHi + 1);
+      n = await howMany(a);
+    } catch (err) {
+      return toast(String(err), 'error');
+    }
+    if (my !== menus) return; // a menu was opened somewhere else meanwhile
+    const { request } = a;
+    const what = `${fmtNum(n)} detection${n === 1 ? '' : 's'}`;
+    show([...queryItems(request, n, what), { separator: true, label: '' }, { label: 'Show them on the Search page', disabled: !n, action: () => toSearch({ filters: request.filters, query: request.query, from: request.from_ts, to: request.to_ts, ids: request.ids }, `${what}${l ? ` on ${l}` : ''}`) }, ...tools], `${what} ${l ? `on ${l}` : 'in the selected range'}`);
   }
   function click(px: number, py: number, e: PointerEvent) {
     const h = hitAt(px, py);
     if (!h) {
       // a host (or user) name: its detections; an empty place: the whole range again
       const l = laneAt(px, py);
+      if (picked) clearPicked();
       setFocus(l ? { label: l, ...laneFilter(l) } : null);
       return;
     }
     const r = h.ref;
     const stack = h.kind === 'alert' ? hits.filter((o) => o.kind === 'alert' && Math.abs(o.x - h.x) <= 4 && Math.abs(o.y - h.y) <= 4) : [];
     if (stack.length > 1) setFocus({ label: `${stack.length} overlapping detections`, ids: stack.map((s) => s.ref.id) });
-    else if (h.kind === 'alert') openDetail({ type: 'alert', id: r.id });
+    else if (h.kind === 'alert') {
+      // as a click on its row does: the details, the ring, the list and A mean the same event
+      shared.selection = [r.id];
+      openDetail({ type: 'alert', id: r.id });
+    }
     else if (h.kind === 'link') openDetail({ type: 'link', ids: [r.id] });
     else if (h.kind === 'key') openDetail({ type: 'event', uid: r.uid });
     else if (h.kind === 'bin') setFocus({ label: `${fmtNum(square(r).n)} on ${r.lane}`, from: Math.floor(r.t0), to: Math.ceil(r.t1) - 1, ...laneFilter(r.lane) });
@@ -475,51 +666,50 @@
     if (px >= LEFT - 4 || inStrip(py)) return null;
     return lanes[Math.floor((py - AXIS - DENS) / LANE)] ?? null;
   }
-  // lanes that are no single host or user ("Cross-host correlations", "(no user)") cannot be asked for by name
-  const laneFilter = (l: string) => (laneMode === 'host' ? (l === 'Cross-host correlations' ? {} : { host: l }) : l === '(no user)' ? {} : { user: l });
+  const laneFilter = (l: string) => (byName(l) ? { host: l } : { lane: { mode: laneMode, name: l } });
   function setFocus(f: Focus | null) {
     focus = f;
     if (f) showList = true;
   }
   /** What a square or the list shows, on the Search page. */
-  function toSearch(r: { filters: Pill[]; query: string; from: number | null; to: number | null; ids: number[] | null }) {
+  function toSearch(r: { filters: Pill[]; query: string; from: number | null; to: number | null; ids: number[] | null }, label = focus?.label ?? '') {
     shared.search.dataView = 'alerts';
     shared.search.ids = r.ids;
-    shared.search.idsLabel = r.ids ? focus?.label ?? '' : '';
+    shared.search.idsLabel = r.ids ? label : '';
     shared.search.query = r.query;
     shared.search.lang = 'kql';
     shared.search.filters = [...shared.search.filters.filter((p) => p.pinned), ...r.filters];
     if (!r.ids) setRange(r.from, r.to);
     go('search');
   }
-  function context(e: MouseEvent) {
+  async function context(e: MouseEvent) {
+    const my = ++menus;
     const { px, py } = pt(e);
     const h = hitAt(px, py);
-    if (!h) return;
+    const pr = pickedRect();
+    // on the selected events, or in the box that selected them
+    if (picked && pr && px >= pr.x0 && px <= pr.x1 && py >= pr.y0 && py <= pr.y1 && (h?.kind !== 'alert' || !picked.ids || picked.ids.includes(h.ref.id))) return pickedMenu(e);
+    if (!h) return void emptyMenu(e, px, py);
     if (h.kind === 'alert') {
       alertMenu(e, { id: h.ref.id, ts: h.ref.ts, rule_title: h.ref.rule_title, host: h.ref.host, mitre_tactics: h.ref.mitre_tactics });
     } else if (h.kind === 'bin') {
       const r = h.ref;
       const sq = square(r);
-      const src = sources === 'builtin' ? ['hayabusa', 'soc-tool'] : sources === 'custom' ? ['pack', 'custom', 'ioc'] : [];
-      // exactly what the square counts: its period and lane, the timeline's rules and severities
-      const request = {
-        query: laneMode === 'user' && r.lane !== '(no user)' ? `"${r.lane}"` : '',
-        lang: 'kql',
-        filters: [
-          ...(laneMode === 'host' && r.lane !== 'Cross-host correlations' ? [{ field: 'Host', op: 'is', value: r.lane, negate: false }] : []),
-          ...(src.length ? [{ field: 'Source', op: 'is_one_of', value: '', values: src, negate: false }] : []),
-          ...(minLevel > 1 ? [{ field: 'Level', op: 'is_one_of', value: '', values: [1, 2, 3, 4, 5].filter((n) => n >= minLevel).map((n) => SEV[n].name), negate: false }] : []),
-        ] as Pill[],
-        from_ts: Math.floor(r.t0),
-        to_ts: Math.ceil(r.t1) - 1,
-      };
-      showMenu(e, [
+      const p = at(e);
+      let request: Asked['request'];
+      try {
+        // exactly what the square counts: its period and lane, the timeline's rules and severities
+        request = (await requestFor([r.lane], r.t0, Math.ceil(r.t1) - 1)).request;
+      } catch (err) {
+        return toast(String(err), 'error');
+      }
+      if (my !== menus) return;
+      showMenu(new MouseEvent('contextmenu', { ...p, cancelable: true }), [
+        ...queryItems(request, sq.n, `${sq.n} detections`),
+        { separator: true, label: '' },
         { label: `List these ${fmtNum(sq.n)} detections below`, action: () => click(px, py, e as PointerEvent) },
-        { label: 'Show them on the Search page', action: () => toSearch({ filters: request.filters, query: request.query, from: request.from_ts, to: request.to_ts, ids: null }) },
+        { label: 'Show them on the Search page', action: () => toSearch({ filters: request.filters, query: request.query, from: request.from_ts, to: request.to_ts, ids: request.ids }, `${fmtNum(sq.n)} on ${r.lane}`) },
         { label: 'Select this period as the time range', action: () => setRange(r.t0, r.t1) },
-        { label: `Add all ${fmtNum(sq.n)} to the timeline`, action: () => markQuery(request, { timeline: 'add' }, `${sq.n} detections added to the timeline`) },
-        { label: 'Mark all as phase', children: prefs.phases.map((p) => ({ label: p.name, swatch: phaseColor(p.name, prefs.phases, prefs.theme), action: () => markQuery(request, { phase: p.name }, `${sq.n} detections marked as ${p.name}`) })) },
       ], `${fmtNum(sq.n)} detections on ${r.lane}`);
     }
   }
@@ -529,7 +719,7 @@
     if (stack.length > 1) return `<b>${stack.length} detections overlap here</b><br>${fmtTs(Math.min(...stack.map((h) => h.ref.ts)), prefs.tz)} → ${fmtTs(Math.max(...stack.map((h) => h.ref.ts)), prefs.tz)}<br>highest: ${sev(Math.max(...stack.map((h) => h.ref.level))).name}<br>${[...new Set(stack.map((h) => esc(h.ref.rule_title)))].slice(0, 4).join('<br>')}<br><i>click: list them below · wheel: zoom in</i>`;
     if (best.kind === 'alert') {
       const m = inv.marks[r.id];
-      return `<b>${esc(r.rule_title)}</b><br>${prefs.threats && r.threat ? `<b style="color:var(--bad)">${esc(r.threat)}</b><br>` : ''}${r.source && r.source !== 'hayabusa' ? `caught by: ${esc(sourceLabel(r.source, r.source_name))}<br>` : ''}${sev(r.level).name} · ${esc(r.host)}<br>${fmtTs(r.ts, prefs.tz)}<br>${esc(r.channel)} ${r.event_id}${r.is_correlation ? ' · correlation' : ''}<br><span class="mut">${esc(parseJsonArr(r.mitre_tactics).join(' '))} ${esc(parseJsonArr(r.mitre_tags).join(' '))}</span>${m?.phase ? `<br>marked: <b>${esc(m.phase)}</b>` : ''}<br><i>click: open · right-click: mark</i>`;
+      return `<b>${esc(r.rule_title)}</b><br>${prefs.threats && r.threat ? `<b style="color:var(--bad)">${esc(r.threat)}</b><br>` : ''}${r.source && r.source !== 'hayabusa' ? `caught by: ${esc(sourceLabel(r.source, r.source_name))}<br>` : ''}${sev(r.level).name} · ${esc(r.host)}<br>${fmtTs(r.ts, prefs.tz)}<br>${esc(r.channel)} ${r.event_id}${r.is_correlation ? ' · correlation' : ''}<br><span class="mut">${esc(parseJsonArr(r.mitre_tactics).join(' '))} ${esc(parseJsonArr(r.mitre_tags).join(' '))}</span>${m?.phase ? `<br>marked: <b>${esc(m.phase)}</b>` : ''}<br><i>click: details · right-click or A: add to the timeline</i>`;
     }
     if (best.kind === 'bin') return `<b>${fmtNum(square(r).n)} detection${square(r).n === 1 ? '' : 's'}</b> on ${esc(r.lane)}: ${square(r).levels.map((l) => `${fmtNum(l.n)} ${sev(l.level).name}`).join(', ')}<br>${fmtTs(r.t0, prefs.tz, false)} → ${fmtTs(r.t1, prefs.tz, false)}<br>e.g. ${esc(r.sample)}<br><i>click: list them below · right-click: mark them · wheel: zoom in for single markers</i>`;
     if (best.kind === 'link') return `<span style="color:${LINK_COLOR}">analyst-view link</span> (${r.confidence})<br><b>${esc(r.label)}</b><br>${fmtTs(r.ts, prefs.tz)}${r.skew_dependent ? '<br>⚠ depends on uncorrected clocks' : ''}<br><i>click: show condition and evidence</i>`;
@@ -562,6 +752,7 @@
       scheduleRefetch();
       e.preventDefault();
     } else if (e.key === 'Escape' && dragState) { cancel(); e.stopPropagation(); }
+    else if (e.key === 'Escape' && (picked || selectTool)) { clearPicked(); selectTool = false; e.stopPropagation(); }
   }
   $effect(() => {
     const el = canvas;
@@ -598,8 +789,9 @@
     <label class="inline" title="Dashed purple: relationships between hosts inferred by this tool (analyst-view links)"><input type="checkbox" bind:checked={showLinks} /> links</label>
     <label class="inline" title="Shift markers by the per-host clock offsets set on the Cases page"><input type="checkbox" bind:checked={applyOffsets} /> clock offsets</label>
     <label class="inline" title="List the detections of the selected range under the timeline"><input type="checkbox" bind:checked={showList} data-testid="tl-show-list" /> list below</label>
+    <button class="btn small" class:primary={selectTool} aria-pressed={selectTool} onclick={() => { selectTool = !selectTool; canvas?.focus({ preventScroll: true }); }} title="Hold the mouse and pull a box over events, then right-click them: onto the timeline with or without a phase. Without this tool: Ctrl + drag." data-testid="tl-box-tool">⬚ Select events</button>
     <div class="spacer"></div>
-    {#if loading}<span class="mut small">loading…</span>{/if}
+    <span class="mut small ld" class:show={loading}>loading…</span>
     <button class="btn small" onclick={() => zoomAt(LEFT + plotW / 2, 0.6)} title="Zoom in [+]" aria-label="Zoom in">＋</button>
     <button class="btn small" onclick={() => zoomAt(LEFT + plotW / 2, 1.6)} title="Zoom out [-]" aria-label="Zoom out">－</button>
     <button class="btn small" onclick={resetView} title="Whole case, no time range">Reset</button>
@@ -617,28 +809,29 @@
     <button class="btn small" onclick={applyTyped}>Apply</button>
     <span class="mut">({prefs.tz === 'utc' ? 'UTC' : 'local time'})</span>
     <div class="spacer"></div>
-    <span class="mut">Drag: select a range · drag its edges: resize · drag its top band: move · Shift+drag: pan · wheel: scroll hosts · wheel on the axis or Ctrl+wheel: zoom</span>
+    <span class="mut">Drag: select a time range · <b>Ctrl+drag: select events</b> · right-click: add to the timeline · Shift+drag: pan · Ctrl+wheel: zoom</span>
   </div>
   {#if note}<div class="small" style="color:var(--fg2)">{note}</div>{/if}
+  {#if failed}<NoAnswer {failed} onretry={() => (asked[0] === null ? init() : fetchView(...asked))} note={data ? 'What is drawn is the view before.' : ''} />{/if}
   <div class="mut small status" data-testid="tl-status">
-    {#if data}{fmtNum(data.total)} detection{data.total === 1 ? '' : 's'} in view on {lanes.length} {laneMode === 'host' ? 'host' : 'user'}{lanes.length === 1 ? '' : 's'}, all shown{data.mode === 'items' ? ' as individual markers' : ' (aggregated: each square counts every detection of its period; zoom in for single markers)'}.{#if minLevel > 1} Below {SEV[minLevel].name} hidden.{/if}{/if}
+    {#if failed}{:else if data}{fmtNum(data.total)} detection{data.total === 1 ? '' : 's'} in view on {lanes.length} {laneMode === 'host' ? 'host' : 'user'}{lanes.length === 1 ? '' : 's'}, all shown{data.mode === 'items' ? ' as individual markers' : ' (aggregated: each square counts every detection of its period; zoom in for single markers)'}.{#if minLevel > 1}{' '}Below {SEV[minLevel].name} is hidden.{/if}{/if}
   </div>
   <div class="stack" bind:this={split} style={embedded ? `grid-template-rows: auto${showList ? ' 8px 400px' : ''}` : showList ? `grid-template-rows: minmax(110px, ${1 - listShare}fr) 8px minmax(110px, ${listShare}fr)` : 'grid-template-rows: minmax(0, 1fr)'}>
     <div class="tl" bind:this={wrap} onscroll={() => (scrollY = wrap?.scrollTop ?? 0)}>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
       <canvas bind:this={canvas} tabindex="0" onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} onlostpointercapture={() => { if (dragState) cancel(); }}
-        onpointerleave={() => { if (!dragState) { tip = null; hoverPx = null; } }} oncontextmenu={(e) => { e.preventDefault(); context(e); }} onkeydown={keys}
+        onpointerleave={() => { if (!dragState) { tip = null; hoverPx = null; app.hover = null; } }} oncontextmenu={(e) => { e.preventDefault(); context(e); }} onkeydown={keys}
         aria-label="Timeline of detections per {laneMode}. Drag to select a time range; the Search page lists the same detections with the keyboard."></canvas>
     </div>
     {#if showList && data}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
       <div class="bar" class:on={splitting} class:fixed={embedded} role="separator" aria-orientation="horizontal" aria-label="Resize the list" tabindex="0"
-        onpointerdown={(e) => { (e.currentTarget as Element).setPointerCapture(e.pointerId); splitting = true; }} onpointermove={splitMove} onpointerup={() => (splitting = false)} onpointercancel={() => (splitting = false)}
+        onpointerdown={(e) => { (e.currentTarget as Element).setPointerCapture(e.pointerId); splitting = true; }} onpointermove={splitMove} onpointerup={(e) => { splitting = false; (e.currentTarget as HTMLElement).blur(); /* moved with the mouse: the arrow keys stay with the detections */ }} onpointercancel={() => (splitting = false)}
         onkeydown={(e) => { const d = e.key === 'ArrowUp' ? 0.03 : e.key === 'ArrowDown' ? -0.03 : 0; if (d) { listShare = Math.min(0.8, Math.max(0.15, listShare + d)); e.preventDefault(); } }}></div>
       <RangeList {sources} {hosts} {minLevel} view={{ from: lo, to: hi }} {focus} onclear={() => (focus = null)} onsearch={toSearch} />
     {/if}
   </div>
-  {#if data && lanes.length === 0}<div class="empty">{sources === 'custom' ? 'No detections from your Sigma rules, community packs or IOC lists at this severity. Add rule folders or packs on the Cases page before the analysis.' : 'No detections at this severity in this period.'}</div>{/if}
+  {#if data && lanes.length === 0}<div class="empty">{sources === 'custom' ? 'No detections from your Sigma rules, community packs or IOC lists at this severity. Add rule folders or packs on the Cases page before the analysis.' : 'No detections at this severity in this period.'}{#if sources === 'custom'} <HowTo id="own-rules" />{/if}</div>{/if}
 </div>
 {#if tip && tipPos}<div class="tooltip" style="left:{tipPos.left}px;top:{tipPos.top}px">{@html tip.html}</div>{/if}
 
@@ -659,4 +852,7 @@
   canvas { display: block; touch-action: none; outline: none; }
   canvas:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
   .status { min-height: 18px; }
+  /* keeps its place, so the toolbar does not move with every reload */
+  .ld { visibility: hidden; }
+  .ld.show { visibility: inherit; transition: visibility 0s .3s; }
 </style>

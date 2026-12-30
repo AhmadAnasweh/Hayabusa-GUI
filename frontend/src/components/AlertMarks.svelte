@@ -1,6 +1,7 @@
 <script lang="ts">
   // Marks of one detection in the detail panel: phase (with the MitreTactics suggestion), verdict, timeline and
   // note. The same marks as the right-click menu everywhere; changes show on every page at once.
+  import { untrack } from 'svelte';
   import { prefs, inv } from '../lib/state.svelte';
   import { mark } from '../lib/marking';
   import { VERDICTS, phaseColor, inkOn, suggestPhases } from '../lib/format';
@@ -10,10 +11,20 @@
   const m = $derived(inv.marks[id]);
   const sugg = $derived(suggestPhases(row.mitre_tactics ?? row.MitreTactics, prefs.phases));
   let note = $state('');
-  let editing = $state(false);
+  // What was saved when it was last taken over: a text typed since is never replaced, whatever is marked elsewhere meanwhile. (Up to
+  // the first build of 2.2 leaving the field put the saved text back, and "Save note" is leaving the field: it saved nothing.)
+  let base = { of: -1, note: '' };
   $effect(() => {
-    if (!editing) note = m?.note ?? '';
+    const now = { of: id, note: m?.note ?? '' };
+    untrack(() => {
+      if (now.of !== base.of || note === base.note) note = now.note;
+      base = now;
+    });
   });
+  async function save() {
+    base = { of: id, note }; // the server may store it slightly differently (without spaces at the ends): then that counts
+    await mark([id], { note }, note.trim() ? 'Note saved' : 'Note removed');
+  }
 </script>
 
 <div class="am" aria-label="Your marks">
@@ -42,8 +53,8 @@
       <button class="btn small" onclick={() => mark([id], { timeline: 'add' }, 'Added to the timeline')}>Add to timeline</button>
     {/if}
   </div>
-  <textarea rows="2" placeholder="Note on this detection (saved in the case)" bind:value={note} onfocus={() => (editing = true)} onblur={() => (editing = false)} aria-label="Note"></textarea>
-  <div class="row"><button class="btn small primary" disabled={(m?.note ?? '') === note} onclick={() => { mark([id], { note }, note.trim() ? 'Note saved' : 'Note removed'); editing = false; }}>Save note</button></div>
+  <textarea rows="2" placeholder="Note on this detection (saved in the case)" bind:value={note} aria-label="Note"></textarea>
+  <div class="row"><button class="btn small primary" disabled={(m?.note ?? '') === note} onclick={save}>Save note</button></div>
 </div>
 
 <style>

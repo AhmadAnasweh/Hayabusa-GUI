@@ -50,13 +50,24 @@
     ];
   }
 
+  let seq = 0;
+  let drawnText = '';
   async function load() {
+    const my = ++seq; // the graph of the filters before may arrive last
     loading = true;
     try {
       const d: any = await call('graph', {
         kinds, include_observed: observed, include_links: links, hide_system: hideSystem, min_level: minLevel, max_edges: maxEdges,
         from_ts: useRange ? shared.range.from : null, to_ts: useRange ? shared.range.to : null,
       });
+      if (my !== seq) return;
+      // the same answer again (something else changed in another window): what was moved and zoomed stays
+      const text = JSON.stringify(d);
+      if (cy && text === drawnText) {
+        loading = false;
+        return;
+      }
+      drawnText = text;
       const shape = (k: string) => KINDS.find((x) => x.id === k)?.shape ?? 'ellipse';
       const els: any[] = [];
       for (const n of d.nodes) els.push({ data: { id: 'n' + n.id, eid: n.id, label: n.label, kind: n.kind, level: n.level, count: n.count, first: n.first_ts, last: n.last_ts, shape: shape(n.kind), color: n.level ? sev(n.level).color : OBSERVED_COLOR, size: n.kind === 'host' ? 34 : 20 + Math.min(12, Math.log2(1 + n.count)) } });
@@ -64,12 +75,14 @@
       for (const l of d.links) els.push({ data: { ...l, id: l.id, source: 'n' + l.source, target: 'n' + l.target, w: 2.5, color: LINK_COLOR } });
       info = `${d.nodes.length} nodes · ${d.edges.length} edges · ${d.links.length} analyst-view links${d.truncated ? ` · limited to ${maxEdges} edges (strongest detections first). Narrow by time range or types.` : ''}`;
       const cytoscapeLib = await loadCytoscape();
+      if (my !== seq) return;
       cy?.destroy();
       cy = cytoscapeLib({ container: el, elements: els, style: style(), wheelSensitivity: 0.25, minZoom: 0.05, maxZoom: 4 });
       runLayout();
       bind();
       (window as any).__socCy = cy; // test hook (read-only use in the GUI test)
     } catch (e) {
+      if (my !== seq) return;
       toast(String(e), 'error');
     }
     loading = false;

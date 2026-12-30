@@ -5,12 +5,15 @@
   import { onMount } from 'svelte';
   import type cytoscape from 'cytoscape';
   import { loadCytoscape } from '../lib/cy';
-  import { app, toast, load as loadData, peek, go, useTab, prefs, shared } from '../lib/state.svelte';
-  import { SEV, fmtTs, fmtNum, protoColor, PROTO_ORDER, PROTO_OTHER, sev } from '../lib/format';
+  import { app, toast, load as loadData, peek, go, useTab, prefs, shared, hasRange } from '../lib/state.svelte';
+  import { SEV, fmtTs, fmtNum, protoColor, PROTO_ORDER, PROTO_OTHER, sev, rangeText } from '../lib/format';
   import TimeWindow from '../components/TimeWindow.svelte';
   import { pcIcon, towerIcon, cloudIcon, globeIcon } from '../lib/icons';
   import ConnPanel from '../components/ConnPanel.svelte';
   import EntityGraph from '../components/EntityGraph.svelte';
+  import NoAnswer from '../components/NoAnswer.svelte';
+  import { failure } from '../lib/api';
+  import type { Failure } from '../lib/api';
 
   type Mode = 'zones' | 'flow' | 'radial' | 'matrix' | 'entity';
   const MODES: { id: Mode; label: string; help: string }[] = [
@@ -36,7 +39,7 @@
   let labels = $state<'auto' | 'on' | 'off'>('auto');
   let data: any = $state(null);
   let loading = $state(false);
-  let sel: { src: string; dst: string; label: string } | null = $state(null);
+  let sel: { src: string; dst: string } | null = $state(null);
   let selNode: any = $state(null);
   let tip: { x: number; y: number; html: string } | null = $state(null);
   let el: HTMLDivElement | undefined = $state();
@@ -64,6 +67,7 @@
   });
 
   let reqSeq = 0;
+  let drawnText = '';
   async function load() {
     const seq = ++reqSeq;
     const want = { mode, focus: mode === 'radial' ? focus : '' };
@@ -77,6 +81,7 @@
     try {
       const got = hit ?? (await loadData('net.topology', params));
       if (seq !== reqSeq) return; // a newer request is on its way
+      failed = null;
       const d = { ...got, __for: want }; // the cached answer is shared with later visits: never modified
       if (mode === 'radial' && !focus) {
         // pick the busiest case endpoint as the centre, then load its own view
@@ -88,13 +93,18 @@
         }
       }
       if (mode !== 'radial') allHosts = (d.nodes as any[]).filter((n) => n.case_host).map((n) => n.id).sort();
+      // the same answer again (something else changed in another window): what was moved and zoomed stays
+      const text = JSON.stringify([want, params, got]);
+      if (data && text === drawnText) return;
+      drawnText = text;
       data = d;
     } catch (e) {
-      toast(String(e), 'error');
+      if (seq === reqSeq) failed = failure(e);
     } finally {
       if (seq === reqSeq) loading = false;
     }
   }
+  let failed = $state<Failure | null>(null);
   let allHosts: string[] = $state([]);
   let t: ReturnType<typeof setTimeout> | undefined;
   let firstLoad = true;
@@ -116,16 +126,16 @@
   const dark = $derived(prefs.theme === 'dark');
 
   function nodeIcon(n: any): string {
-    const frame = dark ? '#1b2432' : '#eef2f7';
-    const stand = dark ? '#5d6b80' : '#8a97a8';
+    const frame = css('--bg2');
+    const stand = css('--mut');
     const lv = Math.max(n.alert_level ?? 0, n.level ?? 0);
     if (n.kind === 'host' && n.case_host) {
       const screen = lv >= 3 ? sev(lv).color : dark ? '#2f6db5' : '#5b9be0';
-      return pcIcon(frame, screen, lv >= 3 ? sev(lv).color : dark ? '#4a5a70' : '#9aa8ba', stand);
+      return pcIcon(frame, screen, lv >= 3 ? sev(lv).color : css('--line2'), stand);
     }
-    if (n.kind === 'host') return towerIcon(frame, dark ? '#7f8a9b' : '#64707f');
-    if (n.kind === 'external_group') return cloudIcon(dark ? '#243045' : '#e6edf6', n.ok > 0 ? SEV[4].color : dark ? '#7f8a9b' : '#64707f');
-    return globeIcon(dark ? '#202a3a' : '#f0f3f7', n.ok > 0 ? SEV[4].color : n.fail > 0 ? (dark ? '#c98500' : '#b07a00') : (dark ? '#7f8a9b' : '#64707f'));
+    if (n.kind === 'host') return towerIcon(frame, css('--mut'));
+    if (n.kind === 'external_group') return cloudIcon(css('--panel2'), n.logons > 0 ? SEV[4].color : css('--mut'));
+    return globeIcon(css('--panel2'), n.logons > 0 ? SEV[4].color : n.fail > 0 ? (dark ? '#c98500' : '#b07a00') : css('--accent'));
   }
 
   function mainProto(e: any): string {
@@ -152,23 +162,50 @@
     }
     const rank = (a: any, b: any) => (b.ok > 0 ? 1 : 0) - (a.ok > 0 ? 1 : 0) || Math.max(b.alert_level, b.level) - Math.max(a.alert_level, a.level) || b.count - a.count;
     const caseH = (byZone.get('Case endpoints') ?? []).sort((a, b) => a.id.localeCompare(b.id));
-    const cols = Math.max(1, Math.ceil(Math.sqrt(caseH.length)));
-    const caseRows = Math.ceil(caseH.length / cols);
-    const centreH = Math.max(1, caseRows) * 200;
-    // internet: as many columns as needed to stay about as tall as the centre block
-    const inet = (byZone.get('Internet') ?? []).sort(rank);
-    const perCol = Math.max(4, Math.floor(centreH / 100));
-    const icols = Math.max(1, Math.ceil(inet.length / perCol));
-    inet.forEach((n, i) => { pos[n.id] = { x: Math.floor(i / perCol) * 175, y: (i % perCol) * 100 }; parents[n.id] = 'z:Internet'; });
-    const x0 = icols * 175 + 260;
-    caseH.forEach((n, i) => { pos[n.id] = { x: x0 + (i % cols) * 240, y: Math.floor(i / cols) * 200 }; parents[n.id] = 'z:Case endpoints'; });
-    const x1 = x0 + cols * 240 + 220;
-    let y = 0;
     const rest = [...byZone.keys()].filter((z) => z !== 'Internet' && z !== 'Case endpoints').sort();
-    for (const z of rest) {
-      const ns = byZone.get(z)!.sort(rank);
-      ns.forEach((n, i) => { pos[n.id] = { x: x1 + (i % 3) * 165, y: y + Math.floor(i / 3) * 95 }; parents[n.id] = 'z:' + z; });
-      y += Math.ceil(ns.length / 3) * 95 + 90;
+    const cols = Math.max(1, Math.ceil(Math.sqrt(caseH.length)));
+    const centreH = Math.ceil(caseH.length / cols) * 170;
+    const inet = (byZone.get('Internet') ?? []).sort(rank);
+    // The zones on the right stand in one, two or more columns, and the internet in as many as it takes: whichever fills
+    // the drawing best. (One column of many small zones made the picture so tall that "Fit" shrank it past reading.)
+    const zoneW = (z: string) => Math.min(3, byZone.get(z)!.length) * 150 + 40;
+    const zoneH = (z: string) => Math.ceil(byZone.get(z)!.length / 3) * 88 + 72;
+    const view = { w: Math.max(400, (el?.clientWidth ?? 1200) - 80), h: Math.max(240, (el?.clientHeight ?? 600) - 80) };
+    const pack = (n: number) => {
+      const target = rest.reduce((a, z) => a + zoneH(z), 0) / n;
+      const c: { zs: string[]; h: number; w: number }[] = [];
+      for (const z of rest) {
+        const last = c[c.length - 1];
+        if (!last || (last.h + zoneH(z) / 2 > target && c.length < n)) c.push({ zs: [z], h: zoneH(z), w: zoneW(z) });
+        else { last.zs.push(z); last.h += zoneH(z); last.w = Math.max(last.w, zoneW(z)); }
+      }
+      return c;
+    };
+    let best = { zoom: 0, right: pack(1), perCol: 6 };
+    for (let n = 1; n <= Math.min(5, Math.max(1, rest.length)); n++) for (const perCol of [3, 4, 5, 6, 8, 10]) {
+      const right = pack(n);
+      const w = (inet.length ? Math.ceil(inet.length / perCol) * 150 + 170 : 0) + cols * 200 + right.reduce((a, c) => a + c.w + 50, 0) + (rest.length ? 120 : 0);
+      const h = Math.max(centreH, Math.min(perCol, inet.length) * 88, ...right.map((c) => c.h));
+      const zoom = Math.min(view.w / w, view.h / h, 1.25);
+      if (zoom > best.zoom + 0.001) best = { zoom, right, perCol };
+    }
+    const { right, perCol } = best;
+    const mid = Math.max(centreH, Math.min(perCol, inet.length) * 88, ...right.map((c) => c.h)) / 2;
+    const icols = Math.ceil(inet.length / perCol);
+    const iy = mid - (Math.min(perCol, inet.length) * 88) / 2 + 30;
+    inet.forEach((n, i) => { pos[n.id] = { x: Math.floor(i / perCol) * 150, y: iy + (i % perCol) * 88 }; parents[n.id] = 'z:Internet'; });
+    const x0 = inet.length ? icols * 150 + 170 : 0;
+    const cy0 = mid - centreH / 2 + 60;
+    caseH.forEach((n, i) => { pos[n.id] = { x: x0 + (i % cols) * 200, y: cy0 + Math.floor(i / cols) * 170 }; parents[n.id] = 'z:Case endpoints'; });
+    let x1 = x0 + cols * 200 + 120;
+    for (const c of right) {
+      let y = mid - c.h / 2 + 40;
+      for (const z of c.zs) {
+        const ns = byZone.get(z)!.sort(rank);
+        ns.forEach((n, i) => { pos[n.id] = { x: x1 + (i % 3) * 150, y: y + Math.floor(i / 3) * 88 }; parents[n.id] = 'z:' + z; });
+        y += zoneH(z);
+      }
+      x1 += c.w + 50;
     }
     return { pos, parents };
   }
@@ -303,7 +340,7 @@
         { selector: '.dim', style: { opacity: dark ? 0.28 : 0.32 } },
         { selector: 'edge.hl', style: { opacity: 1, label: 'data(label)', 'z-index': 99 } },
         { selector: 'node.hl', style: { opacity: 1 } },
-        { selector: ':selected', style: { 'overlay-color': '#4aa3ff', 'overlay-opacity': 0.18, 'overlay-padding': 6 } },
+        { selector: ':selected', style: { 'overlay-color': css('--accent'), 'overlay-opacity': 0.18, 'overlay-padding': 6 } },
       ],
     });
     (window as any).__socTopo = cy;
@@ -328,13 +365,13 @@
       const d = ev.target.data();
       ev.target.addClass('hl');
       const ps = (d.protos as any[]).map((p) => `<span style="color:${protoColor(p.proto, prefs.theme)}">■</span> ${esc(p.proto)}: ${fmtNum(p.count)} (${fmtNum(p.ok)} ok, ${fmtNum(p.fail)} failed)`).join('<br>');
-      tip = { x: ev.originalEvent.clientX + 14, y: ev.originalEvent.clientY + 10, html: `<b>${esc(nodeName(d.source))} → ${esc(d.target)}</b><br>${ps}<br>first ${fmtTs(d.first_ts, prefs.tz, false)}<br>last ${fmtTs(d.last_ts, prefs.tz, false)}${d.level ? `<br>highest detection: ${sev(d.level).name}` : ''}<br><i>click: when and what</i>` };
+      tip = { x: ev.originalEvent.clientX + 14, y: ev.originalEvent.clientY + 10, html: `<b>${esc(nodeName(d.source))} → ${esc(nodeName(d.target))}</b><br>${ps}<br>first ${fmtTs(d.first_ts, prefs.tz, false)}<br>last ${fmtTs(d.last_ts, prefs.tz, false)}${d.level ? `<br>highest detection: ${sev(d.level).name}` : ''}<br><i>click: when and what</i>` };
     });
     cy.on('mouseout', 'edge', (ev) => { ev.target.removeClass('hl'); tip = null; });
     cy.on('tap', 'edge', (ev) => {
       const d = ev.target.data();
       selNode = null;
-      sel = { src: d.source, dst: d.target, label: nodeName(d.source) };
+      sel = { src: d.source, dst: d.target };
     });
     cy.on('tap', 'node', (ev) => {
       const d = ev.target.data();
@@ -348,7 +385,7 @@
   const esc = (s: any) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
   $effect(() => {
-    void data; void mode; void labels; void prefs.theme; void el; void intel;
+    void data; void mode; void labels; void app.themeRev; void el; void intel;
     draw();
   });
   // A drawing made while its area had no size (window still laying out, view switched mid-load) stays
@@ -435,14 +472,15 @@
         <TimeWindow hours={data?.hours ?? []} lo={span.lo} hi={span.hi} bind:from={topo.from} bind:to={topo.to} bind:viewLo={topo.viewLo} bind:viewHi={topo.viewHi} />
       {/if}
       <div class="row toolbar small">
-        <label class="inline" title="Use the range selected on the Hayabusa timeline (Shift+drag there) instead of this page's own window"><input type="checkbox" bind:checked={useRange} disabled={shared.range.from === null} /> use the timeline selection</label>
-        {#if useRange}<span class="mono">{fmtTs(shared.range.from, prefs.tz, false)} → {fmtTs(shared.range.to, prefs.tz, false)}</span>{/if}
+        <label class="inline" title="Use the time range at the top of the window (or drag over the Detection timeline) instead of this page's own window"><input type="checkbox" bind:checked={useRange} disabled={!hasRange() && !useRange} /> use the timeline selection</label>
+        {#if useRange}<span class="mono">{hasRange() ? rangeText(shared.range, prefs.tz) : 'whole case'}</span>{/if}
         <div class="spacer"></div>
         {#if mode !== 'matrix'}<button class="btn small" onclick={() => cy?.fit(undefined, 40)}>Fit</button>{/if}
       </div>
     </div>
   {/if}
 
+  {#if failed && mode !== 'entity'}<NoAnswer {failed} onretry={load} note={data ? 'What is drawn is the state before.' : ''} />{/if}
   <div class="body" class:with-side={!!sel || !!selNode}>
     {#if mode === 'entity'}
       <div class="entity"><EntityGraph /></div>
@@ -450,7 +488,7 @@
       <div class="mx">
         {#if matrix && matrix.rows.length}
           <table class="matrix">
-            <thead><tr><th class="corner">source ↓ · destination →</th>{#each matrix.cols as c}<th class="ch" title={c}><span>{c}</span></th>{/each}<th class="tot">total</th></tr></thead>
+            <thead><tr><th class="corner">source ↓ · destination →</th>{#each matrix.cols as c}<th class="ch" title={nodeName(c)}><span>{nodeName(c)}</span></th>{/each}<th class="tot">total</th></tr></thead>
             <tbody>
               {#each matrix.rows as r}
                 {@const rn = nodeById.get(r)}
@@ -459,8 +497,8 @@
                   {#each matrix.cols as c}
                     {@const e = matrix.cell.get(r + '\u0000' + c)}
                     {#if e}
-                      <td class="cell" style="background:{cellBg(e.count, matrix.max)}" onclick={() => (sel = { src: r, dst: c, label: nodeName(r) })}
-                        title="{nodeName(r)} → {c}: {e.count} events ({e.ok} ok, {e.fail} failed) · {e.protos.map((p: any) => p.proto).join(', ')}">
+                      <td class="cell" style="background:{cellBg(e.count, matrix.max)}" onclick={() => (sel = { src: r, dst: c })}
+                        title="{nodeName(r)} → {nodeName(c)}: {e.count} events ({e.ok} ok, {e.fail} failed) · {e.protos.map((p: any) => p.proto).join(', ')}">
                         <span class="n">{e.count >= 10000 ? Math.round(e.count / 1000) + 'k' : e.count >= 1000 ? (e.count / 1000).toFixed(1) + 'k' : e.count}</span>
                         {#if e.ok === 0}<span class="x" title="failed only">✕</span>{/if}
                         {#if e.level >= 3}<span class="lv" style="background:{sev(e.level).color}"></span>{/if}
@@ -482,7 +520,7 @@
     {#if sel || selNode}
       <aside class="side panel">
         {#if sel}
-          <ConnPanel src={sel.src} dst={sel.dst} srcLabel={sel.label} kept={data?.kept_external ?? []} from={winFrom} to={winTo} onclose={() => (sel = null)} />
+          <ConnPanel src={sel.src} dst={sel.dst} srcLabel={nodeName(sel.src)} dstLabel={nodeName(sel.dst)} kept={data?.kept_external ?? []} filter={{ protos: $state.snapshot(protos), outcome, min_level: minLevel, focus: mode === 'radial' && focus ? focus : null }} from={winFrom} to={winTo} onclose={() => (sel = null)} />
         {:else if selNode}
           <div class="row"><h3 class="grow">{kindName(selNode.kind)}</h3><button class="btn small ghost" onclick={() => (selNode = null)} aria-label="Close">✕</button></div>
           <div class="route mono">{selNode.kind === 'external_group' ? selNode.label : selNode.id}</div>
@@ -501,8 +539,8 @@
           <h3 style="margin-top:10px">Links</h3>
           <table class="grid small"><tbody>
             {#each (data?.edges ?? []).filter((e: any) => e.source === selNode.id || e.target === selNode.id).sort((a: any, b: any) => b.count - a.count).slice(0, 40) as e}
-              <tr class="click" onclick={() => (sel = { src: e.source, dst: e.target, label: nodeName(e.source) })}>
-                <td>{e.source === selNode.id ? '→ ' + e.target : '← ' + nodeName(e.source)}</td>
+              <tr class="click" onclick={() => (sel = { src: e.source, dst: e.target })}>
+                <td>{e.source === selNode.id ? '→ ' + nodeName(e.target) : '← ' + nodeName(e.source)}</td>
                 <td><span class="sw" style="background:{protoColor(mainProto(e), prefs.theme)}"></span>{e.protos.map((p: any) => p.proto).join(', ')}</td>
                 <td>{fmtNum(e.count)}</td><td class:bad={e.ok === 0}>{e.ok === 0 ? 'failed' : fmtNum(e.ok) + ' ok'}</td>
               </tr>

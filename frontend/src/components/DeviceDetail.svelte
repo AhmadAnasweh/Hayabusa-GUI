@@ -18,15 +18,19 @@
   let tip: { x: number; y: number; text: string } | null = $state(null);
 
   let loading = $state(false);
+  let seq = 0;
   $effect(() => {
     void host; void app.dataVersion;
+    const my = ++seq; // the device opened before may arrive last
     (async () => {
       loading = true;
       try {
         const [dd, l] = await Promise.all([loadData('device.detail', { host }), loadData('devices.list')]);
+        if (my !== seq) return;
         d = dd;
         dev = (l.devices as any[]).find((x) => x.host === host) ?? null;
       } catch (e) {
+        if (my !== seq) return;
         toast(String(e), 'error');
       }
       loading = false;
@@ -37,7 +41,7 @@
   const icon = $derived('data:image/svg+xml;utf8,' + encodeURIComponent(pcSvg(dark ? '#1b2432' : '#eef2f7', risk >= 3 ? sev(risk).color : dark ? '#2f6db5' : '#5b9be0', risk >= 3 ? sev(risk).color : '#4a5a70', dark ? '#5d6b80' : '#8a97a8')));
   const sum = (v: number[] | undefined, from: number) => (v ?? []).slice(from).reduce((a, b) => a + b, 0);
   const TABS: { id: Tab; label: string }[] = [
-    { id: 'overview', label: 'Overview' }, { id: 'alerts', label: 'Alerts' }, { id: 'timeline', label: 'Hayabusa timeline' }, { id: 'custom', label: 'Custom Sigma timeline' },
+    { id: 'overview', label: 'Overview' }, { id: 'alerts', label: 'Alerts' }, { id: 'timeline', label: 'Detection timeline' }, { id: 'custom', label: 'Custom Sigma timeline' },
     { id: 'conns', label: 'Connections' }, { id: 'anomalies', label: 'Anomalies' }, { id: 'accounts', label: 'Accounts' }, { id: 'files', label: 'Evidence files' },
   ];
 
@@ -134,7 +138,7 @@
             <tr class="click" onclick={() => { sel = { src: p.src, dst: host }; tab = 'conns'; }}>
               <td class="mono">{p.src_kind === 'host' ? '🖥 ' : ''}{p.src}</td>
               <td>{#each String(p.protos).split(',') as pn}<span class="sw" style="background:{protoColor(pn, prefs.theme)}" title={pn}></span>{/each}{p.protos}</td>
-              <td>{fmtNum(p.n)}</td><td class:okhot={p.ok > 0 && p.src_kind === 'ip'}>{fmtNum(p.ok)}</td><td>{fmtNum(p.fail)}</td>
+              <td>{fmtNum(p.n)}</td><td class:okhot={p.logons > 0 && p.src_kind === 'ip'} title={p.logons > 0 && p.src_kind === 'ip' ? `${fmtNum(p.logons)} successful logons from the internet` : ''}>{fmtNum(p.ok)}</td><td>{fmtNum(p.fail)}</td>
             </tr>
           {/each}
         </tbody></table>
@@ -143,7 +147,7 @@
   {:else if tab === 'alerts'}
     <AlertsView {host} embedded />
   {:else if tab === 'timeline'}
-    <TimelineView sources="builtin" hosts={[host]} title="Hayabusa timeline · {host}" />
+    <TimelineView sources="builtin" hosts={[host]} title="Detection timeline · {host}" />
   {:else if tab === 'custom'}
     <TimelineView sources="custom" hosts={[host]} title="Custom Sigma timeline · {host}" />
   {:else if tab === 'conns' && d}

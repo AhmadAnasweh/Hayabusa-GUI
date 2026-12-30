@@ -6,6 +6,9 @@
   import { SEV, fmtNum, fmtDay, fmtCompact, protoColor, sev } from '../lib/format';
   import { pcSvg, cloudSvg } from '../lib/icons';
   import DeviceDetail from '../components/DeviceDetail.svelte';
+  import NoAnswer from '../components/NoAnswer.svelte';
+  import { failure } from '../lib/api';
+  import type { Failure } from '../lib/api';
 
   const tab = useTab();
   let data: any = $state(null);
@@ -15,13 +18,15 @@
   let tip: { x: number; y: number; html: string } | null = $state(null);
   let sort = $state<'risk' | 'name' | 'activity'>('risk');
 
+  let failed = $state<Failure | null>(null);
   async function load() {
+    failed = null;
     const hit = peek('devices.list');
     if (hit) { data = hit; return; }
     try {
       data = await loadData('devices.list');
     } catch (e) {
-      toast(String(e), 'error');
+      failed = failure(e);
     }
   }
   $effect(() => { void app.dataVersion; load(); });
@@ -48,18 +53,20 @@
   const posOf = $derived(new Map(devices.map((d, i) => [d.host, { x: x0 + (i % cols) * (CARD_W + GAP), y: TOP + Math.floor(i / cols) * (CARD_H + 60) }])));
   const height = $derived(TOP + rowsN * (CARD_H + 60) + 10);
   const ext = $derived(new Map<string, any>(((data?.external ?? []) as any[]).map((e) => [e.dst, e])));
-  const extTotal = $derived(((data?.external ?? []) as any[]).reduce((a, e) => ({ n: a.n + e.n, ok: a.ok + e.ok, fail: a.fail + e.fail }), { n: 0, ok: 0, fail: 0 }));
+  const extTotal = $derived(((data?.external ?? []) as any[]).reduce((a, e) => ({ n: a.n + e.n, ok: a.ok + e.ok, fail: a.fail + e.fail, logons: a.logons + (e.logons ?? 0) }), { n: 0, ok: 0, fail: 0, logons: 0 }));
   const peers = $derived(((data?.peers ?? []) as any[]).filter((p) => posOf.has(p.src) && posOf.has(p.dst)));
   const sum = (v: number[] | undefined, from: number) => (v ?? []).slice(from).reduce((a, b) => a + b, 0);
   const dark = $derived(prefs.theme === 'dark');
+  /** a colour of the theme (icons are pictures: they cannot use the variables) */
+  const css = (v: string) => (void app.themeRev, getComputedStyle(document.documentElement).getPropertyValue(v).trim());
   const BUS_Y = 150;
 
   function pcUri(d: any) {
     const lv = d.risk;
     const screen = lv >= 3 ? sev(lv).color : dark ? '#2f6db5' : '#5b9be0';
-    return 'data:image/svg+xml;utf8,' + encodeURIComponent(pcSvg(dark ? '#1b2432' : '#eef2f7', screen, lv >= 3 ? sev(lv).color : dark ? '#4a5a70' : '#9aa8ba', dark ? '#5d6b80' : '#8a97a8'));
+    return 'data:image/svg+xml;utf8,' + encodeURIComponent(pcSvg(css('--bg2'), screen, lv >= 3 ? sev(lv).color : css('--line2'), css('--mut')));
   }
-  const cloudUri = $derived('data:image/svg+xml;utf8,' + encodeURIComponent(cloudSvg(dark ? '#243045' : '#e6edf6', extTotal.ok > 0 ? SEV[4].color : dark ? '#7f8a9b' : '#64707f')));
+  const cloudUri = $derived('data:image/svg+xml;utf8,' + encodeURIComponent(cloudSvg(css('--panel2'), extTotal.logons > 0 ? SEV[4].color : css('--mut'))));
   function arc(a: { x: number; y: number }, b: { x: number; y: number }, i: number) {
     const ax = a.x + CARD_W / 2, bx = b.x + CARD_W / 2;
     const ay = a.y, by = b.y;
@@ -88,7 +95,8 @@
       <label class="inline small">Order <select bind:value={sort}><option value="risk">most serious first</option><option value="name">name</option><option value="activity">most events</option></select></label>
       <span class="mut small">{devices.length} endpoint{devices.length === 1 ? '' : 's'} with logs in this case · click a computer to open it</span>
     </div>
-    {#if !data}<div class="mut small" role="status">Loading devices…</div>{/if}
+    {#if failed}<NoAnswer {failed} onretry={load} note={data ? 'What is drawn is the state before.' : ''} />
+    {:else if !data}<div class="mut small" role="status">Loading devices…</div>{/if}
     <div class="map" bind:this={wrap} style="height:{height}px">
       <svg class="wires" width={width} height={height} aria-hidden="true">
         <!-- internet cloud to the backbone, one feed per host that received internet traffic -->
@@ -96,15 +104,15 @@
           {@const l = extLine(d)}
           {#if l}
             <path d="M {width / 2} 104 C {width / 2} {BUS_Y - 20}, {l.x} {BUS_Y - 40}, {l.x} {BUS_Y}" fill="none"
-              stroke={l.e.ok > 0 ? SEV[4].color : dark ? '#7f8a9b' : '#9aa8ba'} stroke-width={1 + 5 * Math.log1p(l.e.n) / Math.log1p(maxExt)}
+              stroke={l.e.logons > 0 ? SEV[4].color : l.e.ok > 0 ? 'var(--accent)' : 'var(--mut)'} stroke-width={1 + 5 * Math.log1p(l.e.n) / Math.log1p(maxExt)}
               stroke-dasharray={l.e.ok > 0 ? '' : '6 5'} opacity={hover && hover !== d.host ? 0.15 : 0.75} />
           {/if}
         {/each}
-        <rect x={x0 - 10} y={BUS_Y} width={totalW + 20} height="10" rx="5" fill={dark ? '#2b3646' : '#c7d0dc'} />
-        <text x={x0} y={BUS_Y + 28} font-size="11" fill="var(--mut)">case network · {devices.length} endpoints</text>
+        <rect x={x0 - 10} y={BUS_Y} width={totalW + 20} height="10" rx="5" fill="var(--line2)" />
+        <text x={x0} y={BUS_Y - 7} font-size="11" fill="var(--mut)">case network · {devices.length} endpoints</text>
         {#each devices as d}
           {@const p = posOf.get(d.host)!}
-          <line x1={p.x + CARD_W / 2} y1={BUS_Y + 10} x2={p.x + CARD_W / 2} y2={p.y} stroke={dark ? '#2b3646' : '#c7d0dc'} stroke-width="3" />
+          <line x1={p.x + CARD_W / 2} y1={BUS_Y + 10} x2={p.x + CARD_W / 2} y2={p.y} stroke="var(--line2)" stroke-width="3" />
         {/each}
         {#each peers as pr, i}
           <path d={arc(posOf.get(pr.src)!, posOf.get(pr.dst)!, i)} fill="none" stroke={protoColor(mainProto(pr), prefs.theme)} stroke-width="2.5"
@@ -116,7 +124,7 @@
         <img src={cloudUri} alt="" />
       </div>
       <div class="cloudcap small" style="left:{width / 2 + 70}px">
-        <b>Internet</b><br />{fmtNum(extTotal.n)} attempts<br /><span class="bad">{fmtNum(extTotal.fail)} failed</span> · <span class:okhot={extTotal.ok > 0}>{fmtNum(extTotal.ok)} successful</span>
+        <b>Internet</b><br />{fmtNum(extTotal.n)} connections in<br /><span class:bad={extTotal.fail > 0}>{fmtNum(extTotal.fail)} failed logons</span> · <span class:okhot={extTotal.logons > 0}>{fmtNum(extTotal.logons)} successful logons</span>
       </div>
       {#each devices as d (d.host)}
         {@const p = posOf.get(d.host)!}
@@ -140,7 +148,7 @@
             <span title="Events indexed">{fmtCompact(d.events)} events</span>
             <span title="Inbound connections / logon attempts ({fmtNum(d.conn_in_fail)} failed)">⬇ {fmtCompact(d.conn_in)} in{#if d.conn_in_fail} <span class="bad">({fmtCompact(d.conn_in_fail)} failed)</span>{/if}</span>
           </div>
-          {#if e}<div class="stats small" title="From internet addresses"><span>🌐 {fmtCompact(e.sources)} internet src{#if e.ok > 0} · <span class="okhot">{fmtCompact(e.ok)} logons ok</span>{/if}</span></div>{/if}
+          {#if e}<div class="stats small" title="From internet addresses"><span>🌐 {fmtCompact(e.sources)} internet src{#if e.logons > 0} · <span class="okhot">{fmtCompact(e.logons)} logons ok</span>{/if}</span></div>{/if}
           <div class="span small mut">{fmtDay(d.first_ts, prefs.tz)} → {fmtDay(d.last_ts, prefs.tz)}</div>
         </button>
       {/each}
@@ -148,6 +156,7 @@
     <div class="legend small">
       <span>Screen colour and glow = most serious finding on the computer</span>
       <span><span class="ln" style="border-color:{SEV[4].color}"></span>internet logons that succeeded</span>
+      <span><span class="ln" style="border-color:var(--accent)"></span>other internet connections</span>
       <span><span class="ln dash"></span>internet attempts that all failed</span>
       <span>Arcs = host-to-host connections, colour = protocol:</span>
       {#each ['RDP', 'SMB', 'Network logon', 'NTLM', 'Kerberos'] as pn}<span><span class="sw" style="background:{protoColor(pn, prefs.theme)}"></span>{pn}</span>{/each}

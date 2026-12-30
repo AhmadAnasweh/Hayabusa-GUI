@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { call } from '../lib/api';
-  import { app, refreshStatus, toast, load as loadData, prefs } from '../lib/state.svelte';
+  import { app, go, refreshStatus, toast, load as loadData, prefs } from '../lib/state.svelte';
   import { fmtTs, fmtNum, fmtBytes, fmtDur, fmtEta, jsonOr } from '../lib/format';
   import PathPicker from '../components/PathPicker.svelte';
   import RulesPrompt from '../components/RulesPrompt.svelte';
+  import StartWay from '../components/StartWay.svelte';
 
   // New case: the name becomes the folder name (<location>\<name>.case); the location is remembered.
   let newName = $state('');
@@ -69,6 +70,8 @@
   // Load the overview for whichever case is open. Keyed on (case folder, data version, run state): reopening
   // a case, finishing an analysis or changing offsets reloads it; only the newest request may write.
   let ovSeq = 0;
+  /** the case whose notes and computers are on screen: what is saved from here belongs to it */
+  let shownOf = '', notesSaved = '';
   async function loadOverview(dir: string) {
     const my = ++ovSeq;
     try {
@@ -76,7 +79,10 @@
       if (my !== ovSeq || app.status?.case?.dir !== dir) return;
       overview = o;
       skew = k;
-      notes = o.manifest.notes ?? '';
+      const saved = o.manifest.notes ?? '';
+      if (dir !== shownOf || notes === notesSaved) notes = saved; // what is being typed stays
+      shownOf = dir;
+      notesSaved = saved;
     } catch (e) {
       if (my === ovSeq && app.status?.case?.dir === dir) toast(String(e), 'error');
     }
@@ -106,7 +112,18 @@
   let impParent = $state('');
   let impFiles: string[] = $state([]);
   let impReport: any[] = $state([]);
-  async function importNew() {
+  /** a case is being made or opened: the second click of a double click must not do it again (it ended in an error message although all was well) */
+  let busy = $state(false);
+  async function once(f: () => Promise<void>) {
+    if (busy) return;
+    busy = true;
+    try {
+      await f();
+    } finally {
+      busy = false;
+    }
+  }
+  const importNew = () => once(async () => {
     const safe = impName.trim().replace(/[<>:"/\\|?*]+/g, '_');
     const dir = `${impParent.replace(/[\\/]+$/, '')}\\${safe}.case`;
     try {
@@ -117,8 +134,8 @@
     } catch (e) {
       toast(String(e), 'error');
     }
-  }
-  async function importIntoCase() {
+  });
+  const importIntoCase = () => once(async () => {
     try {
       await call('case.import', { files: $state.snapshot(impFiles) });
       impFiles = [];
@@ -126,7 +143,7 @@
     } catch (e) {
       toast(String(e), 'error');
     }
-  }
+  });
   async function loadImportReport() {
     try {
       impReport = await call('case.import_report');
@@ -138,7 +155,7 @@
     void app.dataVersion; void st?.case?.dir;
     if (st?.case) loadImportReport();
   });
-  async function createCase() {
+  const createCase = () => once(async () => {
     if (!newDir || evidenceAroundCase) return;
     try {
       await call('case.create', { dir: newDir, name: newName.trim() });
@@ -154,8 +171,8 @@
     } catch (e) {
       toast(String(e), 'error');
     }
-  }
-  async function openCase(dir: string) {
+  });
+  const openCase = (dir: string) => once(async () => {
     try {
       await call('case.open', { dir });
       app.dataVersion++; // before the status refresh, so the overview loads once (for the new folder)
@@ -165,17 +182,35 @@
     } catch (e) {
       toast(String(e), 'error');
     }
-  }
+  });
   async function closeCase() {
-    await call('case.close');
+    try {
+      await call('case.close');
+    } catch (e) {
+      return toast(String(e), 'error');
+    }
     overview = null;
     await refreshStatus();
   }
   let askRules = $state(false);
+  // evidence, rules and clock corrections that were chosen for one case never go into another one that is opened meanwhile
+  let chosenFor = app.status?.case?.dir ?? '';
+  $effect(() => {
+    const dir = st?.case?.dir ?? '';
+    if (dir === chosenFor) return;
+    chosenFor = dir;
+    inputs = [];
+    iocFiles = [];
+    ruleDirs = [];
+    impFiles = [];
+    offsetEdit = {};
+    askRules = false;
+  });
   $effect(() => {
     if (!caseOpen || !app.startWith) return;
     inputs = app.startWith;
     app.startWith = null;
+    if (st?.case?.manifest?.host_from === 'folder') hostFrom = 'folder'; // "Analyse again…": as it was done before
     start();
   });
   function start() {
@@ -183,13 +218,13 @@
   }
   async function run(cfg: { custom_rule_dirs: string[]; rule_packs: string[]; skip_anomaly: boolean; intel_providers: string[] }) {
     askRules = false;
-    try {
+    await once(async () => { try {
       await call('ingest.start', { inputs, ioc_files: iocFiles, custom_rule_dirs: cfg.custom_rule_dirs, rule_packs: cfg.rule_packs, skip_anomaly: cfg.skip_anomaly, host_from: hostFrom, intel_providers: cfg.intel_providers, options: { min_level: minLevel, enable_noisy: noisy, enable_all_rules: true } });
       inputs = [];
       await refreshStatus();
     } catch (e) {
       toast(String(e), 'error');
-    }
+    } });
   }
   async function live() {
     try {
@@ -212,7 +247,7 @@
   async function setOffset(host: string) {
     const v = offsetEdit[host];
     try {
-      skew = await call('offsets.set', { host, offset_s: v === '' || v === undefined ? null : Number(v), note: 'set in Case view' });
+      skew = await call('offsets.set', { host, offset_s: v === '' || v === undefined ? null : Number(v), note: 'set in Case view', ...(shownOf ? { _case: shownOf } : {}) });
       app.dataVersion++;
       toast(v ? `Offset for ${host} set to ${v} s; cross-host links recomputed` : `Offset for ${host} removed`, 'ok');
     } catch (e) {
@@ -220,9 +255,16 @@
     }
   }
   async function saveNotes() {
-    await call('case.set_notes', { notes });
+    try {
+      await call('case.set_notes', { notes, ...(shownOf ? { _case: shownOf } : {}) });
+    } catch (e) {
+      return toast(String(e), 'error'); // the text stays in the field
+    }
     toast('Notes saved', 'ok');
   }
+  /** log files Hayabusa GUI could not read, and rule files that something (an antivirus) did not let it read */
+  const badFiles = $derived(((overview?.files ?? []) as any[]).filter((f) => f.state === 'failed'));
+  const blockedRules = $derived((overview?.manifest?.hayabusa?.blocked_rules ?? []) as { file: string; reason: string }[]);
   const pct = $derived(prog?.phase === 'done' ? 100 : Math.floor(prog?.pct ?? 0));
   const STATE_ICON: Record<string, string> = { done: '✓', running: '●', pending: '○', failed: '✕' };
   const offsets = $derived(Object.fromEntries((skew?.offsets ?? []).map((o: any) => [o.host, o.offset_us])));
@@ -291,7 +333,7 @@
             <div class="banner err small">The case folder would be inside the evidence folder <span class="mono">{evidenceAroundCase}</span>. Hayabusa searches evidence folders with all their subfolders, so it would also read the case's own files. Save the case somewhere else, e.g. next to the evidence folder.</div>
           {/if}
           <div class="row">
-            <button class="btn primary" disabled={!newDir || !!evidenceAroundCase} onclick={createCase}
+            <button class="btn primary" disabled={!newDir || !!evidenceAroundCase || busy} onclick={createCase}
               title={inputs.length ? 'Create the case, then choose the rules and analyse the evidence' : 'Create the case; add evidence on the next screen'}>
               {inputs.length ? 'Create case and analyse…' : 'Create case'}
             </button>
@@ -305,19 +347,20 @@
           {#if impParent}<div class="mono small">{impParent}</div>{/if}
           <PathPicker label="Add results file(s)…" compact directory={false} multiple extensions={['csv', 'json', 'jsonl']} onpick={(p) => { for (const x of p) if (!impFiles.includes(x)) impFiles.push(x); }} help="Hayabusa CSV or JSON / JSONL timeline files" />
           {#if impFiles.length}<ul class="mono small">{#each impFiles as f, n}<li>{f} <button class="btn small ghost" aria-label="Remove {f}" onclick={() => impFiles.splice(n, 1)}>✕</button></li>{/each}</ul>{/if}
-          <button class="btn primary" disabled={!impName.trim() || !impParent || !impFiles.length} onclick={importNew} data-testid="import-new">Import as a new case</button>
+          <button class="btn primary" disabled={!impName.trim() || !impParent || !impFiles.length || busy} onclick={importNew} data-testid="import-new">Import as a new case</button>
         </div>
         <div class="col">
           <h3>Open case</h3>
           <PathPicker label="Open case folder…" action="Open" directory onpick={(p) => openCase(p[0])} help="Open an existing .case folder (contains case.json)" />
           {#if st?.recent?.length}
             <div class="mut small">Recent</div>
-            {#each st.recent as r}<button class="btn small" style="text-align:left" onclick={() => openCase(r)} title="Open {r}">{r}</button>{/each}
+            {#each st.recent as r}<button class="btn small" style="text-align:left" disabled={busy} onclick={() => openCase(r)} title="Open {r}">{r}</button>{/each}
           {/if}
         </div>
       </div>
       {#if st?.hayabusa_error}<div class="banner err" style="margin-top:10px">Hayabusa is not available: {st.hayabusa_error}</div>{/if}
     </div>
+    <StartWay />
   {:else}
     <div class="panel">
       <div class="row">
@@ -341,7 +384,7 @@
       <p class="mut small">Add detections from a Hayabusa <b>csv-timeline</b> or <b>json-timeline</b> file to this case (the file is copied into the case unchanged; each detection points at its exact bytes). Malformed or truncated records are skipped and listed.</p>
       <div class="row">
         <PathPicker label="Add results file(s)…" directory={false} multiple extensions={['csv', 'json', 'jsonl']} onpick={(p) => { for (const x of p) if (!impFiles.includes(x)) impFiles.push(x); }} help="Hayabusa CSV or JSON / JSONL timeline files" />
-        <button class="btn primary" disabled={!impFiles.length || prog?.running} onclick={importIntoCase} data-testid="import-into">Import {impFiles.length || ''} file{impFiles.length === 1 ? '' : 's'}</button>
+        <button class="btn primary" disabled={!impFiles.length || prog?.running || busy} onclick={importIntoCase} data-testid="import-into">Import {impFiles.length || ''} file{impFiles.length === 1 ? '' : 's'}</button>
       </div>
       {#if impFiles.length}<ul class="mono small">{#each impFiles as f, n}<li>{f} <button class="btn small ghost" aria-label="Remove {f}" onclick={() => impFiles.splice(n, 1)}>✕</button></li>{/each}</ul>{/if}
       {#if impReport?.length}
@@ -395,7 +438,7 @@
 
     {#if prog && (prog.running || prog.phase === 'failed' || prog.phase === 'done')}
       <div class="panel" aria-live="polite">
-        <div class="row"><h2 class="grow">Analysis {prog.running ? 'running' : prog.phase === 'failed' ? 'failed' : 'complete'}</h2><span class="mut small">{prog.started} {prog.finished ? '→ ' + prog.finished : ''}</span></div>
+        <div class="row"><h2 class="grow">Analysis {prog.running ? 'running' : prog.phase === 'failed' ? 'failed' : st.case.health?.no_detections ? 'ended, but detections are missing' : 'complete'}</h2><span class="mut small">{prog.started} {prog.finished ? '→ ' + prog.finished : ''}</span>{#if prog.phase === 'done' && overview?.counts?.alerts}<button class="btn small primary" onclick={() => go('alerts')} data-testid="open-alerts">Open the alerts →</button>{/if}</div>
         <div class="row" style="margin-top:8px">
           <div class="progress big grow" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={pct} title="Overall progress, weighted by how long each step takes"><div style="width:{pct}%" class:fail={prog.phase === 'failed'}></div><span>{pct}%</span></div>
         </div>
@@ -422,6 +465,22 @@
         {/if}
         {#if prog.error}<div class="banner err" style="margin-top:6px">{prog.error}</div>{/if}
         <details style="margin-top:6px"><summary>Log</summary><pre class="json small" style="max-height:220px;overflow:auto">{prog.log.join('\n')}</pre></details>
+      </div>
+    {/if}
+
+    {#if badFiles.length || blockedRules.length}
+      <div class="panel" data-testid="not-read">
+        <h2>What could not be read</h2>
+        {#if badFiles.length}
+          <div class="banner err small"><b>{fmtNum(badFiles.length)} log file{badFiles.length === 1 ? '' : 's'}</b> could not be read. Everything else is in the case.
+            {#if badFiles.some((x) => !x.sha256)}If something on this computer holds {badFiles.length === 1 ? 'it' : 'them'} (an antivirus, another program), let go of {badFiles.length === 1 ? 'it' : 'them'} there and analyse the folder again: what is in the case already is not read twice.
+            {:else}<button class="btn small" disabled={prog?.running} onclick={async () => { try { await call('ingest.start', { events_only: true }); await refreshStatus(); } catch (e) { toast(String(e), 'error'); } }}>Read again</button>{/if}</div>
+          <table class="grid small"><tbody>{#each badFiles.slice(0, 50) as b}<tr><td class="mono wrap">{b.path}</td><td class="bad">{b.error}</td></tr>{/each}</tbody></table>
+        {/if}
+        {#if blockedRules.length}
+          <div class="banner small"><b>{fmtNum(blockedRules.length)} of {fmtNum(overview.manifest.hayabusa.rule_files + blockedRules.length)} detection rules did not run:</b> something on this computer, usually the antivirus, did not let Hayabusa GUI open {blockedRules.length === 1 ? 'its file' : 'their files'}. All other rules ran. Rule files are plain text with attack patterns in them, which is why an antivirus can take them for the real thing. If you want these rules, allow the files there yourself and analyse the evidence again.</div>
+          <details><summary>Which rules</summary><table class="grid small"><tbody>{#each blockedRules as b}<tr><td class="mono wrap">{b.file}</td><td>{b.reason}</td></tr>{/each}</tbody></table></details>
+        {/if}
       </div>
     {/if}
 
@@ -476,8 +535,8 @@
             {#each overview.runs as r}<tr><td>{r.id}</td><td>{r.exit_code}</td><td>{fmtNum(r.rows)}</td><td class:bad={r.rule_parse_errors > 0}>{r.rule_parse_errors}</td><td class="mono small wrap">{(() => { const a = jsonOr<unknown>(r.args, null); return Array.isArray(a) ? a.join(' ') : String(r.args ?? ''); })()}</td></tr>{/each}
           </tbody></table></details>
         <details><summary>Input files ({overview.files.length}) with SHA-256</summary>
-          <div class="scroll" style="max-height:300px"><table class="grid small"><tbody><tr><th>File</th><th>Host</th><th>Records</th><th>Parse errors</th><th>SHA-256</th></tr>
-            {#each overview.files as f}<tr><td class="mono small">{f.path}</td><td>{f.host}</td><td>{f.records}</td><td>{f.parse_errors}</td><td class="mono small">{f.sha256}</td></tr>{/each}
+          <div class="scroll" style="max-height:300px"><table class="grid small"><tbody><tr><th>File</th><th>Host</th><th>Records</th><th>Read</th><th>Parse errors</th><th>SHA-256</th></tr>
+            {#each overview.files as f}<tr><td class="mono small">{f.path}</td><td>{f.host}</td><td>{f.records}</td><td class:bad={f.state === 'failed'}>{f.state === 'failed' ? f.error : f.state === 'pending' ? 'not yet' : 'yes'}</td><td>{f.parse_errors}</td><td class="mono small">{f.sha256 || '–'}</td></tr>{/each}
           </tbody></table></div></details>
       </div>
 
